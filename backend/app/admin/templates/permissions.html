@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Права ролей{% endblock %}
+{% block content %}
+<h1 class="h3">Права ролей</h1>
+<div class="alert alert-info">
+  У суперпользователя всегда полный доступ, независимо от этой таблицы.
+  Изменения вступают в силу сразу, со следующего запроса.
+</div>
+{% if notice %}
+<div class="alert alert-success">{{ notice }}</div>
+{% endif %}
+<form method="post" action="/permissions">
+  {% include "csrf.html" %}
+  <div class="table-responsive">
+    <table class="table table-bordered table-sm align-middle">
+      <thead>
+        <tr>
+          <th>Раздел / Действие</th>
+          {% for role in roles %}
+          <th class="text-center">
+            {{ role_labels[role] }}
+            <div class="fw-normal text-muted"><code>{{ role.value }}</code></div>
+          </th>
+          {% endfor %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for section, specs in sections %}
+        <tr class="table-light fw-semibold">
+          <td colspan="{{ roles|length + 1 }}">{{ section }}</td>
+        </tr>
+        {% for spec in specs %}
+        <tr>
+          <td>
+            {{ spec.label }}
+            <div><code>{{ spec.code.value }}</code></div>
+          </td>
+          {% for role in roles %}
+          <td class="text-center">
+            <input
+              class="form-check-input"
+              type="checkbox"
+              name="perm"
+              value="{{ role.value }}:{{ spec.code.value }}"
+              {% if spec.code in matrix[role] %}checked{% endif %}
+            />
+          </td>
+          {% endfor %}
+        </tr>
+        {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <button class="btn btn-primary" type="submit">Сохранить</button>
+  <button
+    class="btn btn-outline-danger"
+    type="submit"
+    formaction="/permissions/reset"
+    data-confirm="Сбросить права всех ролей к значениям по умолчанию?"
+  >Сбросить по умолчанию</button>
+</form>
+{% endblock %}

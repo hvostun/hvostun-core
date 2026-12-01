@@ -1,28 +1,22 @@
 import logging
 import uuid
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import (
-    AdminUser,
-    CurrentUser,
-    SessionDep,
-    SuperUser,
-    is_admin,
-    is_auditor,
-)
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
 from app.core.config import settings
-from app.models import AnswerEvent, Dog, SessionRecommendation, SurveySession
+from app.models import AnswerEvent, Dog, SessionRecommendation, SurveySession, User
 from app.pagination import execute_page, page_window
 from app.services import dictionaries as dictionary_service
 from app.services import scoring as scoring_service
 from app.services import sessions as session_service
 from app.services import summary as summary_service
+from app.services.permissions import Permission
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -60,7 +54,7 @@ def _optional_uuid(value: str) -> uuid.UUID | None:
 def sessions_page(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_VIEW)],
     page: int = 1,
     status: str = "",
     owner_id: str = "",
@@ -99,7 +93,9 @@ def sessions_page(
     elif mine == "no":
         filters.append(~my_recommendation)
     filled_min = _filled_threshold(filled)
-    show_evaluation_counts = session_service.can_see_evaluation_counts(user)
+    show_evaluation_counts = has_permission(
+        request, Permission.SESSIONS_EVALUATION_COUNTS
+    )
     expert_queue = session_service.uses_expert_session_queue(user)
     recommendation_users_subquery = session_service.expert_evaluation_count_subquery()
     fill_rates = session_service.answer_rate_subquery()
@@ -220,7 +216,7 @@ def sessions_page(
 def answer_events_page(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.ANSWER_EVENTS_VIEW)],
     page: int = 1,
     surveys_session_id: str = "",
     survey_version_id: str = "",
@@ -361,7 +357,7 @@ def _summary_context(
 def _session_detail_response(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: User,
     session_id: uuid.UUID,
     *,
     category: str = "",
@@ -394,7 +390,9 @@ def _session_detail_response(
         user_id=user.id,
     )
     dog_facts = session_service.dog_session_facts(session, context.dog, context.row)
-    can_generate_summary = settings.gigachat_enabled and is_admin(user)
+    can_generate_summary = settings.gigachat_enabled and has_permission(
+        request, Permission.SESSIONS_GENERATE_SUMMARY
+    )
     gigachat_models = dictionary_service.list_gigachat_models(session)
     summary_ctx = (
         _summary_context(session, context, answers, scoring)
@@ -454,7 +452,9 @@ def _session_detail_response(
             "can_manage_all_recommendations": (
                 session_service.can_manage_all_session_recommendations(user)
             ),
-            "can_edit_session_recommendations": not is_auditor(user),
+            "can_edit_session_recommendations": has_permission(
+                request, Permission.SESSIONS_RECOMMENDATIONS_EDIT
+            ),
             "available_recommendations": available,
             "recommendation_categories": (
                 dictionary_service.recommendation_category_options(session)
@@ -470,7 +470,7 @@ def _session_detail_response(
 def session_detail(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_VIEW)],
     session_id: uuid.UUID,
     category: str = "",
     answer: str = "",
@@ -491,7 +491,7 @@ def session_detail(
 def generate_session_summary(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_GENERATE_SUMMARY)],
     session_id: uuid.UUID,
     model: str = Form(""),
 ) -> Any:
@@ -583,7 +583,7 @@ def _parse_recommendation_updates(
 def _apply_pending_updates(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: User,
     session_id: uuid.UUID,
     recommendation_id: list[str],
     chart_number: list[str],
@@ -638,7 +638,7 @@ def _apply_pending_updates(
 def add_session_recommendation(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_RECOMMENDATIONS_EDIT)],
     session_id: uuid.UUID,
     catalog_id: str = Form(""),
     recommendation_id: list[str] = Form(default=[]),
@@ -724,7 +724,7 @@ def add_session_recommendation(
 def delete_session_recommendation(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_RECOMMENDATIONS_EDIT)],
     session_id: uuid.UUID,
     recommendation_id: uuid.UUID,
     assigned_recommendation_id: list[str] = Form(default=[], alias="recommendation_id"),
@@ -765,7 +765,7 @@ def delete_session_recommendation(
 def save_session_recommendations(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SESSIONS_RECOMMENDATIONS_EDIT)],
     session_id: uuid.UUID,
     recommendation_id: list[str] = Form(default=[]),
     chart_number: list[str] = Form(default=[]),

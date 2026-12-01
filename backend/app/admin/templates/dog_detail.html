@@ -131,7 +131,7 @@
 {% endif %}
 
 <h2 class="h4 mt-4">Вопрос к модели</h2>
-{% if rag_enabled %}
+{% if can_ask_rag %}
 <form method="post" action="/dogs/{{ dog.id }}/ask" class="mt-3">
   {% include "csrf.html" %}
   <div class="mb-3">
@@ -140,7 +140,7 @@
   </div>
   <button class="btn btn-primary" type="submit">Собрать ответ</button>
 </form>
-{% else %}
+{% elif not rag_enabled and can("dogs.ask_rag") %}
 <p class="text-muted">RAG не настроен</p>
 {% endif %}
 

@@ -9,14 +9,25 @@ from fastapi.templating import Jinja2Templates
 from app.admin.markdown import markdown_filter
 from app.models import User
 from app.pagination import DEFAULT_PAGE_SIZE, page_count
+from app.services.permissions import Permission
 
 
 def _template_context(request: Request) -> dict[str, Any]:
+    def _can(permission_code: str) -> bool:
+        stored: object = getattr(request.state, "permissions", frozenset())
+        if not isinstance(stored, frozenset):
+            return False
+        try:
+            return Permission(permission_code) in stored
+        except ValueError:
+            return False
+
     return {
         "csrf_token": getattr(request.state, "csrf_token", ""),
         "pending_recommendation_count": getattr(
             request.state, "pending_recommendation_count", 0
         ),
+        "can": _can,
     }
 
 

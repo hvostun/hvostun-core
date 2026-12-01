@@ -1,15 +1,16 @@
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import AdminUser, AdminViewer, CurrentUser, SessionDep, is_admin
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Question, Scale, Survey, SurveyQuestion, SurveyVersion
+from app.models import Question, Scale, Survey, SurveyQuestion, SurveyVersion, User
 from app.pagination import execute_page, page_window
 from app.services import catalog
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -18,7 +19,7 @@ router = APIRouter()
 def surveys_page(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.SURVEYS_VIEW)],
     page: int = 1,
     name: str = "",
     description: str = "",
@@ -147,7 +148,7 @@ def _question_fields(
 def _survey_detail_response(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: User,
     survey_id: uuid.UUID,
     *,
     error: str | None = None,
@@ -168,7 +169,7 @@ def _survey_detail_response(
             "user": user,
             "survey": survey,
             "version": version,
-            "can_edit": is_admin(user),
+            "can_edit": has_permission(request, Permission.SURVEYS_EDIT),
             "error": error,
             "questions": _sort_questions(
                 questions if questions is not None else _question_fields(rows),
@@ -198,7 +199,7 @@ def _parse_display_num(raw: str) -> int:
 def survey_detail(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.SURVEYS_VIEW)],
     survey_id: uuid.UUID,
     sort: str = "",
 ) -> Any:
@@ -209,7 +210,7 @@ def survey_detail(
 def survey_questions_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.SURVEYS_EDIT)],
     survey_id: uuid.UUID,
     question_id: list[str] = Form(default=[]),
     display_num: list[str] = Form(default=[]),
