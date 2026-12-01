@@ -23,7 +23,7 @@ hvostun-core/
       alembic/
     notebooks/
     pyproject.toml
-  rag/                   # локальный RAG-сервис (Compose override)
+  rag/                   # локальный RAG-сервис (compose.yml; на выкладке выключен)
   frontend/              # неактивная React-заготовка будущего user UI
   data/
     parquet/             # open subsets / K3 export (план)
@@ -35,7 +35,7 @@ hvostun-core/
 | `db` | PostgreSQL 18 — OLTP `hvostun_{FASTAPI_ENV}` (local: `hvostun_development`) |
 | `backend` | FastAPI: HTML-админка + `GET /health` |
 | `db-ui` / `proxy` / `mailpit` | вспомогательные local-сервисы; `db-ui` — образ Adminer, не продуктовая админка |
-| `rag` | только local (`compose.override.yml`): FastAPI RAG из `rag/`; хост `http://localhost:8001` |
+| `rag` | FastAPI RAG из `rag/`; хост `http://localhost:8001`, в сети `http://rag:8000`. На выкладке выключен профилем |
 | `redis` / `jupyter` / `worker` | позже, в Compose сейчас нет |
 
 Проверка стека: скопировать `.env.example` → `.env`, затем `docker compose up -d db backend`.
@@ -43,7 +43,7 @@ hvostun-core/
 ### RAG (локально, опционально)
 
 Отдельный сервис под будущий K5: PDF → индекс (MinerU + LightRAG), ответы через LLM API.
-В production Compose **нет** (тяжёлый образ с torch). Backend пока к нему не ходит.
+Сервис описан в `compose.yml`. На выкладке (`compose.deploy.yml`) он выключен профилем: образ с torch не собирается. Backend ходит в него, если задан `RAG_URL`.
 
 1. Скопировать `rag/example.env` → `rag/env.local` и заполнить **все** ключи (`RqUID`, `ATOKEN`, `EMBED_TOKEN`, …). Формат Compose: `KEY=value` без пробелов вокруг `=`.
 2. GigaChat TLS: тот же CA, что у backend — `certs/russian_trusted_root_ca_pem.crt` (Compose монтирует `./certs` → `/certs`).
@@ -74,7 +74,7 @@ python local_rag.py query "Вопрос" hybrid
 | Admin UI | Jinja2 + Bootstrap в `backend/app/admin` |
 | Web UI | Не реализован; `frontend/` — неподключённая заготовка |
 | DB UI | Adminer (`db-ui`), только local |
-| RAG | `rag/`: FastAPI + RAG-Anything/LightRAG; local Compose only |
+| RAG | `rag/`: FastAPI + RAG-Anything/LightRAG; в `compose.yml`, на выкладке выключен |
 | ML | scikit-learn tabular (`RandomForest` + `LogisticRegression`); lockfile `uv.lock` |
 | Deploy | `compose.yml` + `compose.deploy.yml`: HTTPS `proxy` + `backend` + `db`; `db-ui` отключён |
 

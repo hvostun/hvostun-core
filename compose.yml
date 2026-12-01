@@ -163,6 +163,32 @@ services:
       context: .
       dockerfile: backend/Dockerfile
 
+  # Локальный RAG. На выкладке сервис выключен профилем в compose.deploy.yml,
+  # чтобы не собирать образ с torch.
+  rag:
+    image: rag-server:latest
+    build:
+      context: ./rag
+    env_file:
+      - path: rag/env.local
+        required: false
+    volumes:
+      - ./rag/rag_storage:/app/rag_storage
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+
 volumes:
   hvostun-db-data:
 
