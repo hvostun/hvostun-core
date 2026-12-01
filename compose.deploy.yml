@@ -92,6 +92,10 @@ services:
       - traefik.http.middlewares.secure-headers.headers.referrerPolicy=same-origin
       - traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=default-src 'self'; style-src 'self' https://cdn.jsdelivr.net; style-src-attr 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'
 
+  # Образ с torch не собирается и не стартует на выкладке.
+  rag:
+    profiles: ["off"]
+
   scheduler:
     image: ${BACKEND_IMAGE:?Variable not set}
     build: !reset null
