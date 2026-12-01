@@ -640,10 +640,11 @@ def add_session_recommendation(
     session: SessionDep,
     user: CurrentUser,
     session_id: uuid.UUID,
-    recommendation_id: str = Form(""),
-    chart_number: str = Form(""),
-    weight: str = Form(""),
-    comment: str = Form(""),
+    catalog_id: str = Form(""),
+    recommendation_id: list[str] = Form(default=[]),
+    chart_number: list[str] = Form(default=[]),
+    weight: list[str] = Form(default=[]),
+    comment: list[str] = Form(default=[]),
     name: str = Form(""),
     description: str = Form(""),
     group: str = Form(""),
@@ -662,7 +663,7 @@ def add_session_recommendation(
     )
     if pending is not None:
         return pending
-    if recommendation_id == "new":
+    if catalog_id == "new":
         try:
             session_service.create_session_recommendation(
                 session,
@@ -686,7 +687,7 @@ def add_session_recommendation(
             )
         return RedirectResponse(_session_location(session_id, view), status_code=303)
     try:
-        parsed_id = uuid.UUID(recommendation_id)
+        parsed_id = uuid.UUID(catalog_id)
     except ValueError:
         return _session_detail_response(
             request,
@@ -703,9 +704,6 @@ def add_session_recommendation(
             session_id=session_id,
             current_user=user,
             recommendation_id=parsed_id,
-            comment=comment,
-            chart_number=session_service.parse_chart_number(chart_number),
-            weight=session_service.parse_weight(weight),
         )
     except session_service.SessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

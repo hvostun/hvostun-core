@@ -1211,12 +1211,7 @@ def test_session_detail_can_add_recommendation(client: TestClient, db: Session) 
     response = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={
-            "recommendation_id": str(recommendation.id),
-            "chart_number": "2",
-            "weight": "0.75",
-            "comment": "приоритет на первую неделю",
-        },
+        data={"catalog_id": str(recommendation.id)},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -1230,6 +1225,22 @@ def test_session_detail_can_add_recommendation(client: TestClient, db: Session) 
     assert saved is not None
     assert saved.user_id == user.id
     assert saved.recommendation_id == recommendation.id
+    assert saved.comment is None
+    assert saved.chart_number == 0
+    assert saved.weight == 1.0
+    saved_comment = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations/save",
+        data={
+            "recommendation_id": [str(saved.id)],
+            "chart_number": ["2"],
+            "weight": ["0.75"],
+            "comment": ["приоритет на первую неделю"],
+        },
+        follow_redirects=False,
+    )
+    assert saved_comment.status_code == 303
+    db.refresh(saved)
     assert saved.comment == "приоритет на первую неделю"
     assert saved.chart_number == 2
     assert saved.weight == 0.75
@@ -1257,7 +1268,7 @@ def test_session_new_recommendation_option_creates_and_assigns(
     missing = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={"recommendation_id": "new", "name": "", "description": ""},
+        data={"catalog_id": "new", "name": "", "description": ""},
     )
     assert missing.status_code == 400
     assert "Название и описание обязательны" in missing.text
@@ -1265,7 +1276,7 @@ def test_session_new_recommendation_option_creates_and_assigns(
         client,
         f"/sessions/{session_row.id}/recommendations",
         data={
-            "recommendation_id": "new",
+            "catalog_id": "new",
             "name": "Тихий вход",
             "description": "Не встречайте у двери.",
             "group": "Fear_Anxiety",
@@ -1283,7 +1294,7 @@ def test_session_new_recommendation_option_creates_and_assigns(
         client,
         f"/sessions/{session_row.id}/recommendations",
         data={
-            "recommendation_id": "new",
+            "catalog_id": "new",
             "name": "Без категории",
             "description": "Текст",
             "group": "nope",
@@ -1375,7 +1386,7 @@ def test_session_recommendation_rejects_duplicate(
     response = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={"recommendation_id": str(recommendation.id), "comment": ""},
+        data={"catalog_id": str(recommendation.id)},
     )
     assert response.status_code == 400
     assert "уже добавлена" in response.text
@@ -1607,7 +1618,7 @@ def test_add_recommendation_saves_pending_edits(
     row = SessionRecommendation(
         user_id=user.id,
         session_id=session_row.id,
-        recomendation_id=recommendation.id,
+        recommendation_id=recommendation.id,
         chart_number=0,
         weight=1.0,
         comment="черновик",
@@ -1620,7 +1631,7 @@ def test_add_recommendation_saves_pending_edits(
         client,
         f"/sessions/{session_row.id}/recommendations",
         data={
-            "recomendation_id": str(other.id),
+            "catalog_id": str(other.id),
             "recommendation_id": [str(row.id)],
             "chart_number": ["1"],
             "weight": ["0.5"],
@@ -1635,7 +1646,7 @@ def test_add_recommendation_saves_pending_edits(
     assert row.weight == 0.5
     added = db.exec(
         select(SessionRecommendation).where(
-            SessionRecommendation.recomendation_id == other.id
+            SessionRecommendation.recommendation_id == other.id
         )
     ).one()
     assert added.session_id == session_row.id
@@ -1652,7 +1663,7 @@ def test_add_recommendation_error_still_saves_edits(
     row = SessionRecommendation(
         user_id=user.id,
         session_id=session_row.id,
-        recomendation_id=recommendation.id,
+        recommendation_id=recommendation.id,
         chart_number=0,
         weight=1.0,
         comment="черновик",
@@ -1665,7 +1676,6 @@ def test_add_recommendation_error_still_saves_edits(
         client,
         f"/sessions/{session_row.id}/recommendations",
         data={
-            "recomendation_id": "",
             "recommendation_id": [str(row.id)],
             "chart_number": ["2"],
             "weight": ["0.4"],
@@ -1695,7 +1705,7 @@ def test_delete_recommendation_saves_other_edits(
     first_row = SessionRecommendation(
         user_id=user.id,
         session_id=session_row.id,
-        recomendation_id=first.id,
+        recommendation_id=first.id,
         chart_number=0,
         weight=1.0,
         comment="черновик 1",
@@ -1703,7 +1713,7 @@ def test_delete_recommendation_saves_other_edits(
     second_row = SessionRecommendation(
         user_id=user.id,
         session_id=session_row.id,
-        recomendation_id=second.id,
+        recommendation_id=second.id,
         chart_number=1,
         weight=0.5,
         comment="черновик 2",
@@ -1741,11 +1751,10 @@ def test_add_recommendation_forged_edit_is_forbidden(
     client: TestClient, db: Session
 ) -> None:
     session_row, recommendation, author = _session_with_recommendation_catalog(db)
-    other = _active_recommendation(db, "Чужая добавка")
     row = SessionRecommendation(
         user_id=author.id,
         session_id=session_row.id,
-        recomendation_id=recommendation.id,
+        recommendation_id=recommendation.id,
         chart_number=0,
         weight=1.0,
     )
@@ -1757,7 +1766,6 @@ def test_add_recommendation_forged_edit_is_forbidden(
         client,
         f"/sessions/{session_row.id}/recommendations",
         data={
-            "recomendation_id": str(other.id),
             "recommendation_id": [str(row.id)],
             "chart_number": ["2"],
             "weight": ["0.5"],
@@ -1964,7 +1972,7 @@ def test_auditor_reads_admin_pages_and_cannot_write(
         ),
         (
             f"/sessions/{session_row.id}/recommendations",
-            {"recommendation_id": str(visible.id), "chart_number": "0", "weight": "1"},
+            {"catalog_id": str(visible.id)},
         ),
         (f"/sessions/{session_row.id}/summary", {"model": ""}),
     )
@@ -3643,13 +3651,7 @@ def test_recommendation_submit_keeps_the_open_view(
     added = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={
-            "recommendation_id": str(recommendation.id),
-            "chart_number": "1",
-            "weight": "0.5",
-            "comment": "на сводке",
-            "view": "summary",
-        },
+        data={"catalog_id": str(recommendation.id), "view": "summary"},
         follow_redirects=False,
     )
     assert added.status_code == 303
@@ -3658,7 +3660,7 @@ def test_recommendation_submit_keeps_the_open_view(
     duplicate = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={"recommendation_id": str(recommendation.id), "view": "summary"},
+        data={"catalog_id": str(recommendation.id), "view": "summary"},
     )
     assert duplicate.status_code == 400
     assert "уже добавлена" in duplicate.text
@@ -3698,13 +3700,7 @@ def test_recommendation_submit_keeps_the_open_view(
     unknown = post(
         client,
         f"/sessions/{session_row.id}/recommendations",
-        data={
-            "recommendation_id": str(recommendation.id),
-            "chart_number": "0",
-            "weight": "1",
-            "comment": "",
-            "view": "sideways",
-        },
+        data={"catalog_id": str(recommendation.id), "view": "sideways"},
         follow_redirects=False,
     )
     assert unknown.status_code == 303

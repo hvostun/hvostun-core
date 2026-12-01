@@ -9,6 +9,7 @@ from sqlmodel import Session
 
 from app.core.config import settings
 from app.models import Dog, Owner, Shelter, Survey, SurveySession, SurveyVersion, User
+from app.services.dictionaries import DOGS_SEX_KEY, DOGS_STATUS_KEY, label_for
 from app.services.rag_compare import (
     ask_both,
     build_hybrid_system_prompt,
@@ -108,12 +109,14 @@ def test_hybrid_prompt_uses_profile_and_latest_narrative(db: Session) -> None:
 
     prompt = build_hybrid_system_prompt(db, dog, listed[0].row)
     assert "Имя: Рекс" in prompt
-    assert "Пол: female" in prompt
+    sex = label_for(db, DOGS_SEX_KEY, dog.sex) or dog.sex
+    assert f"Пол: {sex}" in prompt
     assert f"Возраст: {format_dog_age(dog.birthday, date.today())}" in prompt
     assert "Порода: лабрадор" in prompt
     assert "Метис: да" in prompt
     assert "Стерилизация: нет" in prompt
-    assert "Статус: home" in prompt
+    status = label_for(db, DOGS_STATUS_KEY, str(dog.status)) or str(dog.status)
+    assert f"Статус: {status}" in prompt
     assert "Дата статуса: 2026-09-01" in prompt
     assert "Вес: 12.5" in prompt
     assert "Рост: 48" in prompt

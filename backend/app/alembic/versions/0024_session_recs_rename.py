@@ -1,4 +1,4 @@
-"""Rename session_recomendations and recomendation_id.
+"""Rename session_recomendations and recommendation_id.
 
 Revision ID: 0024_session_recs_rename
 Revises: 0023_auditor_group
