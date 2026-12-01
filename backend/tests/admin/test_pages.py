@@ -35,6 +35,12 @@ from app.services.dictionaries import (
     SURVEYS_QUESTIONS_CONSTS_KEY,
     SURVEYS_QUESTIONS_GROUP_KEY,
 )
+from app.services.permissions import (
+    CONFIGURABLE_ROLES,
+    DEFAULT_ROLE_PERMISSIONS,
+    Permission,
+    reset_permission_matrix,
+)
 from app.services.rag_compare import RagAnswer
 from app.services.sessions import (
     days_since_status,
@@ -1975,6 +1981,7 @@ def test_auditor_reads_admin_pages_and_cannot_write(
             {"catalog_id": str(visible.id)},
         ),
         (f"/sessions/{session_row.id}/summary", {"model": ""}),
+        (f"/dogs/{dog.id}/ask", {"question": "Как собака?"}),
     )
     for path, data in blocked:
         response = post(client, path, data=data, follow_redirects=False)
@@ -2071,11 +2078,14 @@ def test_moderator_sessions_hide_evaluation_count(
 
 
 def test_expert_access_matrix(client: TestClient, db: Session) -> None:
+    dog = Dog(name="Собака эксперта", status="unknown")
+    db.add(dog)
+    db.commit()
+    db.refresh(dog)
     _login_expert(client, db)
-    for path in ("/sessions", "/recommendations"):
-        assert client.get(path).status_code == 200
+    for path in ("/sessions", "/recommendations", "/dogs", f"/dogs/{dog.id}"):
+        assert client.get(path).status_code == 200, path
     for path in (
-        "/dogs",
         "/surveys",
         "/scales",
         "/users",
@@ -2092,7 +2102,7 @@ def test_expert_access_matrix(client: TestClient, db: Session) -> None:
     assert 'href="/scales"' not in home.text
     assert 'href="/sessions?mine=no"' in home.text
     assert 'href="/recommendations"' in home.text
-    assert 'href="/dogs"' not in home.text
+    assert 'href="/dogs"' in home.text
     assert 'href="/users"' not in home.text
     assert "navbar-toggler" in home.text
     assert 'id="admin-nav"' in home.text
@@ -2102,6 +2112,15 @@ def test_expert_access_matrix(client: TestClient, db: Session) -> None:
     assert "Сначала сводка, потом детали" in home.text
     assert "Назначьте рекомендации" in home.text
     assert "Начать разметку" in home.text
+    blocked = post(
+        client,
+        f"/dogs/{dog.id}",
+        data={"name": "Нельзя", "status": "shelter"},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
+    db.refresh(dog)
+    assert dog.name == "Собака эксперта"
     assert "Сводка" in home.text
     assert "Рассказ для эксперта" in home.text
     assert "Баллы доменов — от 0 до 10" in home.text
@@ -2133,6 +2152,7 @@ def test_moderator_cannot_open_surveys_and_scales(
     assert 'href="/surveys"' not in home.text
     assert 'href="/scales"' not in home.text
     assert 'href="/sessions?mine=no"' in home.text
+    assert 'href="/dogs"' in home.text
     assert 'href="/stats"' in home.text
     assert "recommendations?status=" in home.text
 
@@ -2243,6 +2263,7 @@ def test_html_pages_respond_ok(client: TestClient, db: Session) -> None:
         "/answer-events",
         "/owners",
         "/stats",
+        "/permissions",
     ]
     for path in pages:
         response = client.get(path)
@@ -4151,3 +4172,250 @@ def test_stats_send_to_telegram_now(
     _login_expert(client, db)
     forbidden = post(client, "/stats/telegram", follow_redirects=False)
     assert forbidden.status_code == 403
+
+
+def _permission_form(
+    *,
+    grant: dict[UserGroup, set[Permission]] | None = None,
+    revoke: dict[UserGroup, set[Permission]] | None = None,
+) -> dict[str, list[str]]:
+    values: list[str] = []
+    for role in CONFIGURABLE_ROLES:
+        perms = set(DEFAULT_ROLE_PERMISSIONS[role])
+        if grant and role in grant:
+            perms.update(grant[role])
+        if revoke and role in revoke:
+            perms.difference_update(revoke[role])
+        values.extend(f"{role.value}:{perm.value}" for perm in perms)
+    return {"perm": values}
+
+
+def test_moderator_can_view_dogs_but_not_edit(client: TestClient, db: Session) -> None:
+    dog = Dog(name="Собака модератора", status="unknown")
+    db.add(dog)
+    db.commit()
+    db.refresh(dog)
+    _login_moderator(client, db)
+    assert client.get("/dogs").status_code == 200
+    page = client.get(f"/dogs/{dog.id}")
+    assert page.status_code == 200
+    assert 'href="/dogs"' in page.text
+    blocked = post(
+        client,
+        f"/dogs/{dog.id}",
+        data={"name": "Нельзя", "status": "shelter"},
+        follow_redirects=False,
+    )
+    assert blocked.status_code == 403
+    db.refresh(dog)
+    assert dog.name == "Собака модератора"
+
+
+def test_admin_reads_foreign_recommendations_and_superuser_edits_them(
+    client: TestClient, db: Session
+) -> None:
+    session_row, recommendation, author = _session_with_recommendation_catalog(db)
+    foreign = SessionRecommendation(
+        user_id=author.id,
+        session_id=session_row.id,
+        recommendation_id=recommendation.id,
+        chart_number=0,
+        weight=1.0,
+        comment="чужой комментарий",
+    )
+    db.add(foreign)
+    db.commit()
+    db.refresh(foreign)
+    foreign_id = foreign.id
+    own_catalog = _active_recommendation(db, "Своя для админа")
+    admin = _login_admin(client, db)
+    page = client.get(f"/sessions/{session_row.id}")
+    assert page.status_code == 200
+    assert "чужой комментарий" in page.text
+    assert "disabled" in page.text
+    delete_path = f"/sessions/{session_row.id}/recommendations/{foreign_id}/delete"
+    assert delete_path not in page.text
+
+    added = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations",
+        data={"catalog_id": str(own_catalog.id)},
+        follow_redirects=False,
+    )
+    assert added.status_code == 303
+    db.expire_all()
+    own = db.exec(
+        select(SessionRecommendation).where(SessionRecommendation.user_id == admin.id)
+    ).one()
+    saved = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations/save",
+        data={
+            "recommendation_id": [str(own.id)],
+            "chart_number": ["1"],
+            "weight": ["1"],
+            "comment": ["свой комментарий"],
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    db.expire_all()
+    own = db.get(SessionRecommendation, own.id)
+    assert own is not None
+    assert own.comment == "свой комментарий"
+    forged = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations/save",
+        data={
+            "recommendation_id": [str(foreign_id)],
+            "chart_number": ["2"],
+            "weight": ["0.2"],
+            "comment": ["подмена"],
+        },
+        follow_redirects=False,
+    )
+    assert forged.status_code == 403
+    db.expire_all()
+    foreign = db.get(SessionRecommendation, foreign_id)
+    assert foreign is not None
+    assert foreign.comment == "чужой комментарий"
+    forged_delete = post(client, delete_path, follow_redirects=False)
+    assert forged_delete.status_code == 403
+
+    _login_superuser(client)
+    edited = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations/save",
+        data={
+            "recommendation_id": [str(foreign_id)],
+            "chart_number": ["2"],
+            "weight": ["0.2"],
+            "comment": ["правка суперпользователя"],
+        },
+        follow_redirects=False,
+    )
+    assert edited.status_code == 303
+    db.expire_all()
+    foreign = db.get(SessionRecommendation, foreign_id)
+    assert foreign is not None
+    assert foreign.comment == "правка суперпользователя"
+    removed = post(client, delete_path, follow_redirects=False)
+    assert removed.status_code == 303
+    db.expire_all()
+    assert db.get(SessionRecommendation, foreign_id) is None
+
+
+def test_permissions_page_is_superuser_only(client: TestClient, db: Session) -> None:
+    _login_admin(client, db)
+    for path in ("/permissions",):
+        assert client.get(path, follow_redirects=False).status_code == 403
+    for role_login in (_login_expert, _login_moderator, _login_auditor):
+        role_login(client, db)
+        assert client.get("/permissions", follow_redirects=False).status_code == 403
+        assert (
+            post(
+                client, "/permissions", data={"perm": []}, follow_redirects=False
+            ).status_code
+            == 403
+        )
+        assert (
+            post(client, "/permissions/reset", follow_redirects=False).status_code
+            == 403
+        )
+    _login_superuser(client)
+    page = client.get("/permissions")
+    assert page.status_code == 200
+    assert "Права ролей" in page.text
+    assert "dogs.view" in page.text
+    assert 'href="/permissions"' in page.text
+
+
+def test_superuser_can_grant_and_revoke_role_permissions(
+    client: TestClient, db: Session
+) -> None:
+    dog = Dog(name="Гибкие права", status="unknown")
+    survey = Survey(name="Гибкая анкета", slug=f"flex-{random_lower_string()}")
+    db.add(dog)
+    db.add(survey)
+    db.commit()
+    db.refresh(dog)
+    db.refresh(survey)
+    try:
+        _login_superuser(client)
+        granted = post(
+            client,
+            "/permissions",
+            data=_permission_form(grant={UserGroup.EXPERT: {Permission.SURVEYS_VIEW}}),
+            follow_redirects=False,
+        )
+        assert granted.status_code == 303
+        assert granted.headers["location"] == "/permissions?saved=1"
+        saved = client.get("/permissions?saved=1")
+        assert "Права сохранены" in saved.text
+
+        _login_expert(client, db)
+        home = client.get("/")
+        assert 'href="/surveys"' in home.text
+        assert client.get("/surveys").status_code == 200
+
+        _login_superuser(client)
+        revoked = post(
+            client,
+            "/permissions",
+            data=_permission_form(revoke={UserGroup.EXPERT: {Permission.DOGS_VIEW}}),
+            follow_redirects=False,
+        )
+        assert revoked.status_code == 303
+        _login_expert(client, db)
+        home = client.get("/")
+        assert 'href="/dogs"' not in home.text
+        assert client.get("/dogs", follow_redirects=False).status_code == 403
+
+        _login_superuser(client)
+        auditor_edit = post(
+            client,
+            "/permissions",
+            data=_permission_form(grant={UserGroup.AUDITOR: {Permission.DOGS_EDIT}}),
+            follow_redirects=False,
+        )
+        assert auditor_edit.status_code == 303
+        _login_auditor(client, db)
+        dog_page = client.get(f"/dogs/{dog.id}")
+        assert "Сохранить" in dog_page.text
+        updated = post(
+            client,
+            f"/dogs/{dog.id}",
+            data={"name": "Переименована аудитором", "status": dog.status},
+            follow_redirects=False,
+        )
+        assert updated.status_code == 303
+        db.expire_all()
+        renamed = db.get(Dog, dog.id)
+        assert renamed is not None
+        assert renamed.name == "Переименована аудитором"
+
+        _login_superuser(client)
+        reset = post(client, "/permissions/reset", follow_redirects=False)
+        assert reset.status_code == 303
+        assert reset.headers["location"] == "/permissions?reset=1"
+        notice = client.get("/permissions?reset=1")
+        assert "Права сброшены к значениям по умолчанию" in notice.text
+        _login_expert(client, db)
+        assert client.get("/dogs").status_code == 200
+        assert client.get("/surveys", follow_redirects=False).status_code == 403
+        _login_auditor(client, db)
+        assert "Сохранить" not in client.get(f"/dogs/{dog.id}").text
+    finally:
+        reset_permission_matrix(db)
+
+
+def test_permissions_save_rejects_garbage(client: TestClient) -> None:
+    _login_superuser(client)
+    response = post(
+        client,
+        "/permissions",
+        data={"perm": ["not-a-permission"]},
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "Некорректные данные прав" in response.text

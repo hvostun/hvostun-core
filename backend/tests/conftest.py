@@ -51,6 +51,7 @@ def _truncate_test_data(session: Session) -> None:
         text(
             """
             TRUNCATE TABLE
+                role_permissions,
                 dictionaries,
                 session_recommendations,
                 answer_events,
