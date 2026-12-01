@@ -86,8 +86,8 @@
         <input type="hidden" name="view" value="{{ view }}" />
         {% if can_edit_session_recommendations %}
         <h3 class="h6">Добавить рекомендацию</h3>
-        <label class="form-label visually-hidden" for="recomendation_id">Рекомендация</label>
-        <select class="form-select mb-2" id="recomendation_id" name="recomendation_id" required>
+        <label class="form-label visually-hidden" for="catalog_id">Рекомендация</label>
+        <select class="form-select mb-2" id="catalog_id" name="catalog_id" required>
           <option value="">Выберите рекомендацию</option>
           {% for rec in available_recommendations %}
           <option value="{{ rec.id }}">{{ rec.label }}</option>
