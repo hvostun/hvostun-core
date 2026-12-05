@@ -330,7 +330,7 @@ async def query(req: QueryRequest):
         "system_prompt": req.system_prompt,
         "only_need_context": req.only_need_context,
         "top_k": req.top_k,
-        "temperature": req.temperature, 
+        "temperature": req.temperature,
         "max_tokens": req.max_tokens,
         "chunk_top_k": req.chunk_top_k,
         "response_type": req.response_type,
