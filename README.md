@@ -122,7 +122,7 @@ http://localhost:8080/ - бд
 Миграции
 
 ```
-alembic upgrade head
+uv run alembic upgrade head
 ```
 
 Сделать бэкап

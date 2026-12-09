@@ -1,15 +1,16 @@
 import json
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import CurrentUser, SessionDep, SuperUser
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Dictionary
+from app.models import Dictionary, User
 from app.pagination import execute_page, page_window
 from app.services import dictionaries as dictionary_service
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -34,7 +35,7 @@ def _parse_value(raw: str) -> Any:
 
 def _form_response(
     request: Request,
-    user: CurrentUser,
+    user: User,
     *,
     is_create: bool,
     key: str = "",
@@ -48,6 +49,7 @@ def _form_response(
         {
             "user": user,
             "is_create": is_create,
+            "can_edit": has_permission(request, Permission.DICTIONARIES_EDIT),
             "key": key,
             "value_text": value_text,
             "error": error,
@@ -66,7 +68,7 @@ def _json_error_message(exc: Exception) -> str:
 def dictionaries_page(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.DICTIONARIES_VIEW)],
     page: int = 1,
     key: str = "",
 ) -> Any:
@@ -111,14 +113,21 @@ def dictionaries_page(
             page=page,
             filters=[{"name": "key", "label": "Ключ", "value": key}],
             filter_values={"key": key},
-            create_href="/dictionaries/new",
+            create_href=(
+                "/dictionaries/new"
+                if has_permission(request, Permission.DICTIONARIES_EDIT)
+                else None
+            ),
             create_label="Создать",
         ),
     )
 
 
 @router.get("/dictionaries/new")
-def dictionary_new(request: Request, user: SuperUser) -> Any:
+def dictionary_new(
+    request: Request,
+    user: Annotated[User, require_permission(Permission.DICTIONARIES_EDIT)],
+) -> Any:
     return _form_response(request, user, is_create=True)
 
 
@@ -126,7 +135,7 @@ def dictionary_new(request: Request, user: SuperUser) -> Any:
 def dictionary_create(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.DICTIONARIES_EDIT)],
     key: str = Form(""),
     value: str = Form("{}"),
 ) -> Any:
@@ -156,7 +165,7 @@ def dictionary_create(
 def dictionary_detail(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.DICTIONARIES_VIEW)],
     key: str,
 ) -> Any:
     try:
@@ -176,7 +185,7 @@ def dictionary_detail(
 def dictionary_update(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.DICTIONARIES_EDIT)],
     key: str,
     value: str = Form(""),
 ) -> Any:

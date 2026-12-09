@@ -15,6 +15,7 @@ from app.models.dog import (
     PlacementEvent,
     Shelter,
 )
+from app.models.permission import RolePermission
 from app.models.questionnairy import (
     AnswerEvent,
     AnswerEventPublic,
@@ -87,6 +88,7 @@ __all__ = [
     "PlacementCode",
     "PlacementEvent",
     "Question",
+    "RolePermission",
     "QuestionPublic",
     "QuestionsPublic",
     "Survey",

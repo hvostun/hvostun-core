@@ -25,7 +25,7 @@
       {% endfor %}
     </select>
   </div>
-  {% if user.group == "moderator" %}
+  {% if can("recommendations.moderate") and not can("recommendations.edit") %}
   <div class="mb-3">
     <label class="form-label" for="status">Статус</label>
     <select class="form-select" id="status" name="status" required>

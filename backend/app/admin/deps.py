@@ -1,6 +1,6 @@
 import hmac
 import secrets
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
 from starlette.datastructures import MutableHeaders
@@ -10,8 +10,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core import security
 from app.core.config import settings
 from app.core.deps import SessionDep as SessionDep
-from app.models import User, UserGroup
+from app.models import User
 from app.services import catalog
+from app.services.permissions import Permission, effective_permissions
 
 COOKIE_NAME = "admin_access_token"
 CSRF_COOKIE_NAME = "admin_csrf"
@@ -44,7 +45,12 @@ def get_current_user(request: Request, session: SessionDep) -> User:
             status_code=status.HTTP_303_SEE_OTHER,
             headers={"Location": "/login"},
         )
-    if user.group == UserGroup.MODERATOR:
+    perms = effective_permissions(session, user)
+    request.state.permissions = perms
+    if (
+        Permission.RECOMMENDATIONS_MODERATE in perms
+        and Permission.RECOMMENDATIONS_EDIT not in perms
+    ):
         request.state.pending_recommendation_count = catalog.draft_recommendation_count(
             session
         )
@@ -54,60 +60,31 @@ def get_current_user(request: Request, session: SessionDep) -> User:
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def is_admin(user: User) -> bool:
-    return user.is_superuser or user.group == UserGroup.ADMIN
+def has_permission(request: Request, permission: Permission) -> bool:
+    stored: object = getattr(request.state, "permissions", frozenset())
+    return isinstance(stored, frozenset) and permission in stored
 
 
-def is_auditor(user: User) -> bool:
-    return user.group == UserGroup.AUDITOR
+def require_permission(permission: Permission) -> Any:
+    def _check(request: Request, user: CurrentUser) -> User:
+        if not has_permission(request, permission):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        return user
+
+    return Depends(_check)
 
 
-def can_view_admin(user: User) -> bool:
-    return is_admin(user) or is_auditor(user)
+def require_any_permission(*permissions: Permission) -> Any:
+    def _check(request: Request, user: CurrentUser) -> User:
+        if not any(has_permission(request, permission) for permission in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        return user
 
-
-def can_edit_recommendations(user: User) -> bool:
-    return is_admin(user) or user.group == UserGroup.MODERATOR
-
-
-def can_view_stats(user: User) -> bool:
-    return can_view_admin(user) or user.group == UserGroup.MODERATOR
-
-
-def get_current_admin(current_user: CurrentUser) -> User:
-    if not is_admin(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return current_user
-
-
-AdminUser = Annotated[User, Depends(get_current_admin)]
-
-
-def get_admin_viewer(current_user: CurrentUser) -> User:
-    if not can_view_admin(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return current_user
-
-
-AdminViewer = Annotated[User, Depends(get_admin_viewer)]
-
-
-def get_recommendation_editor(current_user: CurrentUser) -> User:
-    if not can_edit_recommendations(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return current_user
-
-
-RecommendationEditor = Annotated[User, Depends(get_recommendation_editor)]
-
-
-def get_stats_viewer(current_user: CurrentUser) -> User:
-    if not can_view_stats(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return current_user
-
-
-StatsViewer = Annotated[User, Depends(get_stats_viewer)]
+    return Depends(_check)
 
 
 def get_current_superuser(current_user: CurrentUser) -> User:
@@ -170,20 +147,6 @@ class CsrfCookieMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_cookie)
-
-
-_AUDITOR_WRITE_EXEMPT = {"/login", "/logout"}
-
-
-def forbid_auditor_writes(request: Request, session: SessionDep) -> None:
-    """Auditors may open the same pages as admins, but never change data."""
-    if request.method != "POST":
-        return
-    if request.url.path in _AUDITOR_WRITE_EXEMPT:
-        return
-    user = get_optional_user(request, session)
-    if user is not None and is_auditor(user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
 
 
 async def enforce_csrf(request: Request) -> None:

@@ -1,21 +1,16 @@
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
 from app.admin.deps import (
-    AdminUser,
-    AdminViewer,
-    CurrentUser,
-    RecommendationEditor,
     SessionDep,
-    SuperUser,
-    can_edit_recommendations,
-    is_admin,
-    is_auditor,
+    has_permission,
+    require_any_permission,
+    require_permission,
 )
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
 from app.models import (
@@ -30,6 +25,7 @@ from app.pagination import execute_page, page_window
 from app.services import catalog
 from app.services import dictionaries as dictionary_service
 from app.services import users as user_service
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -97,7 +93,7 @@ def _render_list(
 def owners_page(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.OWNERS_VIEW)],
     page: int = 1,
     name: str = "",
     email: str = "",
@@ -146,14 +142,19 @@ def owners_page(
 def recommendations_page(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_VIEW)],
     page: int = 1,
     status: str = "",
     group: str = "",
 ) -> Any:
     filters_sql: list[Any] = []
-    can_edit = can_edit_recommendations(user)
-    show_status = can_edit or is_auditor(user)
+    can_edit_full = has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+    can_moderate = has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+    show_status = (
+        can_edit_full
+        or can_moderate
+        or has_permission(request, Permission.RECOMMENDATIONS_VIEW_ALL_STATUSES)
+    )
     visible_statuses = (
         RecommendationStatus.DRAFT,
         RecommendationStatus.ACTIVE,
@@ -223,7 +224,11 @@ def recommendations_page(
         filters=[category_filter, *([status_filter] if show_status else [])],
         filter_values={"group": chosen_group, "status": chosen},
         row_href=lambda row: f"/recommendations/{row.id}",
-        create_href=None if is_auditor(user) else "/recommendations/new",
+        create_href=(
+            "/recommendations/new"
+            if has_permission(request, Permission.RECOMMENDATIONS_CREATE)
+            else None
+        ),
         create_label="Создать",
         link_key="name",
     )
@@ -259,12 +264,12 @@ def _recommendation_form_from_row(row: Recommendation) -> dict[str, str]:
     )
 
 
-def _recommendation_edit_mode(user: User, target: Recommendation | None) -> str:
+def _recommendation_edit_mode(request: Request, target: Recommendation | None) -> str:
     if target is None:
         return "create"
-    if is_admin(user):
+    if has_permission(request, Permission.RECOMMENDATIONS_EDIT):
         return "full"
-    if user.group == UserGroup.MODERATOR:
+    if has_permission(request, Permission.RECOMMENDATIONS_MODERATE):
         return "moderate"
     return "view"
 
@@ -297,9 +302,14 @@ def _recommendation_form_response(
             ],
             "error": error,
             "is_create": target is None,
-            "edit_mode": _recommendation_edit_mode(user, target),
+            "edit_mode": _recommendation_edit_mode(request, target),
             "can_edit": (
-                can_edit_recommendations(user) if can_edit is None else can_edit
+                (
+                    has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+                    or has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+                )
+                if can_edit is None
+                else can_edit
             ),
         },
         status_code=status_code,
@@ -350,8 +360,11 @@ def _accepted_category(
     return text if text in allowed else None
 
 
-def _create_status(user: User, raw: str) -> RecommendationStatus | None:
-    if user.group != UserGroup.MODERATOR:
+def _create_status(request: Request, raw: str) -> RecommendationStatus | None:
+    if not (
+        has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+        and not has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+    ):
         return RecommendationStatus.DRAFT
     if not raw.strip():
         return RecommendationStatus.DRAFT
@@ -359,9 +372,11 @@ def _create_status(user: User, raw: str) -> RecommendationStatus | None:
 
 
 @router.get("/recommendations/new")
-def recommendation_new(request: Request, session: SessionDep, user: CurrentUser) -> Any:
-    if is_auditor(user):
-        raise HTTPException(status_code=403, detail="Forbidden")
+def recommendation_new(
+    request: Request,
+    session: SessionDep,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_CREATE)],
+) -> Any:
     options = dictionary_service.recommendation_category_options(session)
     return _recommendation_form_response(
         request,
@@ -378,13 +393,13 @@ def recommendation_new(request: Request, session: SessionDep, user: CurrentUser)
 def recommendation_create(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_CREATE)],
     name: str = Form(""),
     description: str = Form(""),
     group: str = Form(""),
     status: str = Form(""),
 ) -> Any:
-    chosen = _create_status(user, status)
+    chosen = _create_status(request, status)
     form = _recommendation_form(
         name=name,
         description=description,
@@ -440,21 +455,21 @@ def recommendation_create(
 def recommendation_detail(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_VIEW)],
     recommendation_id: uuid.UUID,
 ) -> Any:
     try:
         target = catalog.get_recommendation(session, recommendation_id)
     except catalog.CatalogNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if (
-        not can_edit_recommendations(user)
-        and not is_auditor(user)
-        and target.status
-        not in (
-            RecommendationStatus.ACTIVE,
-            RecommendationStatus.DRAFT,
-        )
+    show_status = (
+        has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+        or has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+        or has_permission(request, Permission.RECOMMENDATIONS_VIEW_ALL_STATUSES)
+    )
+    if not show_status and target.status not in (
+        RecommendationStatus.ACTIVE,
+        RecommendationStatus.DRAFT,
     ):
         raise HTTPException(status_code=404, detail="Recommendation not found")
     return _recommendation_form_response(
@@ -470,7 +485,13 @@ def recommendation_detail(
 def recommendation_update(
     request: Request,
     session: SessionDep,
-    user: RecommendationEditor,
+    user: Annotated[
+        User,
+        require_any_permission(
+            Permission.RECOMMENDATIONS_EDIT,
+            Permission.RECOMMENDATIONS_MODERATE,
+        ),
+    ],
     recommendation_id: uuid.UUID,
     name: str = Form(""),
     slug: str = Form(""),
@@ -483,7 +504,9 @@ def recommendation_update(
         target = catalog.get_recommendation(session, recommendation_id)
     except catalog.CatalogNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    moderate = not is_admin(user)
+    moderate = has_permission(
+        request, Permission.RECOMMENDATIONS_MODERATE
+    ) and not has_permission(request, Permission.RECOMMENDATIONS_EDIT)
     if moderate:
         form = _recommendation_form_from_row(target)
         form["description"] = description
@@ -591,7 +614,7 @@ def recommendation_update(
 def users_page(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.USERS_VIEW)],
     page: int = 1,
     email: str = "",
     full_name: str = "",
@@ -634,7 +657,9 @@ def users_page(
         ],
         filter_values={"email": email, "full_name": full_name},
         row_href=lambda row: f"/users/{row.id}",
-        create_href=None if is_auditor(user) else "/users/new",
+        create_href=(
+            "/users/new" if has_permission(request, Permission.USERS_EDIT) else None
+        ),
         create_label="Создать администратора",
     )
 
@@ -693,7 +718,7 @@ def _user_form_response(
             "groups": [item.value for item in UserGroup],
             "error": error,
             "is_create": target is None,
-            "can_edit": is_admin(user),
+            "can_edit": has_permission(request, Permission.USERS_EDIT),
             "can_manage_superusers": user.is_superuser,
         },
         status_code=status_code,
@@ -701,7 +726,10 @@ def _user_form_response(
 
 
 @router.get("/users/new")
-def user_new(request: Request, user: AdminUser) -> Any:
+def user_new(
+    request: Request,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
+) -> Any:
     return _user_form_response(request, user, form=_user_form())
 
 
@@ -709,7 +737,7 @@ def user_new(request: Request, user: AdminUser) -> Any:
 def user_create(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
     email: str = Form(""),
     password: str = Form(""),
     full_name: str = Form(""),
@@ -760,7 +788,7 @@ def user_create(
 def user_detail(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.USERS_VIEW)],
     user_id: uuid.UUID,
 ) -> Any:
     try:
@@ -778,7 +806,7 @@ def user_detail(
 def user_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
     user_id: uuid.UUID,
     email: str = Form(""),
     password: str = Form(""),

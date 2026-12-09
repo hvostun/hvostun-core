@@ -1,20 +1,21 @@
 import json
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import AdminUser, AdminViewer, CurrentUser, SessionDep, is_admin
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Scale, ScaleType
+from app.models import Scale, ScaleType, User
 from app.models.catalog_immutability import (
     DomainValueValidationError,
     JSONBValidationError,
 )
 from app.pagination import execute_page, page_window
 from app.services import catalog
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -37,7 +38,7 @@ def _parse_config(raw: str) -> dict[str, object] | None:
 
 def _scale_detail_response(
     request: Request,
-    user: CurrentUser,
+    user: User,
     scale: Scale,
     *,
     error: str | None = None,
@@ -50,7 +51,7 @@ def _scale_detail_response(
         {
             "user": user,
             "scale": scale,
-            "can_edit": is_admin(user),
+            "can_edit": has_permission(request, Permission.SCALES_EDIT),
             "scale_types": [item.value for item in ScaleType],
             "config_text": form["config"] if form else _format_config(scale.config),
             "form_name": form["name"] if form else scale.name,
@@ -68,7 +69,7 @@ def _scale_detail_response(
 def scales_page(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.SCALES_VIEW)],
     page: int = 1,
     name: str = "",
     type: str = "",
@@ -129,7 +130,7 @@ def scales_page(
 def scale_detail(
     request: Request,
     session: SessionDep,
-    user: AdminViewer,
+    user: Annotated[User, require_permission(Permission.SCALES_VIEW)],
     scale_id: uuid.UUID,
 ) -> Any:
     try:
@@ -143,7 +144,7 @@ def scale_detail(
 def scale_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.SCALES_EDIT)],
     scale_id: uuid.UUID,
     name: str = Form(""),
     description: str = Form(""),

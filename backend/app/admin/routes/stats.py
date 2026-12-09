@@ -1,15 +1,17 @@
 import logging
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Request
 from fastapi.responses import RedirectResponse
 
-from app.admin.deps import SessionDep, StatsViewer
+from app.admin.deps import SessionDep, require_permission
 from app.admin.templating import templates
 from app.core.config import settings
+from app.models import User
 from app.services import stats as stats_service
+from app.services.permissions import Permission
 from app.services.stats import ExpertStatsRow
 from app.services.telegram import TelegramNotConfigured, send_message
 
@@ -48,9 +50,7 @@ def _row_cells(row: ExpertStatsRow) -> dict[str, str | int]:
     }
 
 
-def _stats_context(
-    request: Request, session: SessionDep, user: StatsViewer
-) -> dict[str, Any]:
+def _stats_context(request: Request, session: SessionDep, user: User) -> dict[str, Any]:
     active_only = _active_only(request)
     code = request.query_params.get("telegram")
     return {
@@ -67,7 +67,11 @@ def _stats_context(
 
 
 @router.get("/stats")
-def stats_page(request: Request, session: SessionDep, user: StatsViewer) -> Any:
+def stats_page(
+    request: Request,
+    session: SessionDep,
+    user: Annotated[User, require_permission(Permission.STATS_VIEW)],
+) -> Any:
     return templates.TemplateResponse(
         request,
         "stats.html",
@@ -76,7 +80,10 @@ def stats_page(request: Request, session: SessionDep, user: StatsViewer) -> Any:
 
 
 @router.post("/stats/telegram")
-def send_stats_to_telegram(session: SessionDep, _user: StatsViewer) -> RedirectResponse:
+def send_stats_to_telegram(
+    session: SessionDep,
+    _user: Annotated[User, require_permission(Permission.STATS_PUBLISH_TELEGRAM)],
+) -> RedirectResponse:
     """Send the daily report now. Same text as the 11:00 scheduler."""
     try:
         zone = ZoneInfo(settings.DAILY_STATS_TZ)
