@@ -68,9 +68,17 @@ if [[ "${1:-}" == "up" ]]; then
   trivy_image="aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e"
   # Same Trivy version and flags as ci.yml, regardless of what the host has installed.
   # Debian has HIGH CVEs without a fixed package; a rebuild cannot remove them.
+  # mirror.gcr.io times out from the Selectel host, so ghcr.io goes first.
   docker run --rm \
     -v /var/run/docker.sock:/var/run/docker.sock \
-    "$trivy_image" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${BACKEND_IMAGE}"
+    -v hvostun-trivy-cache:/root/.cache/trivy \
+    "$trivy_image" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+    --db-repository ghcr.io/aquasecurity/trivy-db:2 \
+    --db-repository mirror.gcr.io/aquasec/trivy-db:2 \
+    --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 \
+    --java-db-repository mirror.gcr.io/aquasec/trivy-java-db:1 \
+    --timeout 15m --no-progress \
+    "${BACKEND_IMAGE}"
   "${compose[@]}" up -d db
   ready=0
   for _ in $(seq 1 30); do
