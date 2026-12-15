@@ -41,6 +41,23 @@ def _session_location(session_id: uuid.UUID, view: str) -> str:
     return f"/sessions/{session_id}"
 
 
+def _surveys_with_violations_phrase(count: int) -> str:
+    remainder = abs(count) % 100
+    last = remainder % 10
+    if 11 <= remainder <= 14:
+        word = "анкет"
+    elif last == 1:
+        word = "анкета"
+    elif 2 <= last <= 4:
+        word = "анкеты"
+    else:
+        word = "анкет"
+    return (
+        f"У вас {count} {word} с нарушением правил разметки: "
+        "не более 6 рекомендаций, ровно 2 с высокой важностью"
+    )
+
+
 def _optional_uuid(value: str) -> uuid.UUID | None:
     if not value:
         return None
@@ -144,6 +161,10 @@ def sessions_page(
         limit=limit,
     )
     page_ids = [row.id for row, *_ in rows]
+    violating = session_service.sessions_with_rule_violations(session, user.id)
+    page_violating = session_service.sessions_with_rule_violations(
+        session, user.id, page_ids
+    )
     user_counts = session_service.session_recommendation_user_counts(session, page_ids)
     rates = session_service.answer_rates(session, page_ids)
     columns: list[dict[str, Any]] = [
@@ -171,6 +192,7 @@ def sessions_page(
             rows=[
                 {
                     "href": f"/sessions/{row.id}",
+                    "class": "table-danger" if row.id in page_violating else "",
                     "cells": {
                         "dog": cell(dog.name),
                         "answer_rate": (
@@ -183,6 +205,10 @@ def sessions_page(
                 }
                 for row, dog, has_mine in rows
             ],
+            notice=(
+                _surveys_with_violations_phrase(len(violating)) if violating else None
+            ),
+            notice_href="/sessions?mine=yes" if violating else None,
             count=count,
             page=page,
             filters=[
@@ -384,6 +410,13 @@ def _session_detail_response(
     rec_groups = session_service.group_recommendations(
         session_service.get_session_recommendations(session, session_id, user)
     )
+    own_charts = [
+        int(item["chart_number"])
+        for group in rec_groups
+        for item in group["recommendations"]
+        if item["user_id"] == user.id
+    ]
+    recommendation_errors = session_service.recommendation_rule_violations(own_charts)
     available = session_service.available_recommendation_choices(
         session,
         session_id=session_id,
@@ -456,6 +489,11 @@ def _session_detail_response(
                 request, Permission.SESSIONS_RECOMMENDATIONS_EDIT
             ),
             "available_recommendations": available,
+            "recommendation_errors": recommendation_errors,
+            "high_priority_invalid": any(
+                message.startswith("Высокая важность")
+                for message in recommendation_errors
+            ),
             "recommendation_categories": (
                 dictionary_service.recommendation_category_options(session)
             ),

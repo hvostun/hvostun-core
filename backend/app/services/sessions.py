@@ -37,6 +37,9 @@ MANUAL_CHART_NUMBER = 0
 MANUAL_WEIGHT = 1.0
 WEIGHT_MIN = 0.0
 WEIGHT_MAX = 1.0
+MAX_EXPERT_RECOMMENDATIONS = 6
+HIGH_CHART_NUMBER = 0
+REQUIRED_HIGH_RECOMMENDATIONS = 2
 UNANSWERED_FILTER = "unanswered"
 MISSING_ANSWER = -999
 DEFAULT_SCALE_MIN = 0
@@ -93,6 +96,66 @@ def expert_evaluation_count_subquery() -> Any:
         .group_by(col(SessionRecommendation.session_id))
         .subquery()
     )
+
+
+def _genitive_recommendations(count: int) -> str:
+    if abs(count) % 10 == 1 and abs(count) % 100 != 11:
+        return "рекомендации"
+    return "рекомендаций"
+
+
+def recommendation_rule_violations(chart_numbers: Sequence[int]) -> list[str]:
+    """Limits for one expert on one session. Empty input is not a markup yet."""
+    total = len(chart_numbers)
+    if total == 0:
+        return []
+    messages: list[str] = []
+    if total > MAX_EXPERT_RECOMMENDATIONS:
+        messages.append(
+            f"Рекомендаций {total}, допустимо не более {MAX_EXPERT_RECOMMENDATIONS}"
+        )
+    high = sum(number == HIGH_CHART_NUMBER for number in chart_numbers)
+    if high != REQUIRED_HIGH_RECOMMENDATIONS:
+        messages.append(
+            "Высокая важность у "
+            f"{high} {_genitive_recommendations(high)}, "
+            f"нужно ровно {REQUIRED_HIGH_RECOMMENDATIONS}"
+        )
+    return messages
+
+
+def sessions_with_rule_violations(
+    session: Session,
+    user_id: uuid.UUID,
+    session_ids: Sequence[uuid.UUID] | None = None,
+) -> set[uuid.UUID]:
+    """Sessions where this user's recommendations break the markup limits."""
+    if session_ids is not None and not session_ids:
+        return set()
+    high_count = func.count(col(SessionRecommendation.id)).filter(
+        col(SessionRecommendation.chart_number) == HIGH_CHART_NUMBER
+    )
+    statement = (
+        select(
+            SessionRecommendation.session_id,
+            func.count(col(SessionRecommendation.id)),
+            high_count,
+        )
+        .where(SessionRecommendation.user_id == user_id)
+        .group_by(col(SessionRecommendation.session_id))
+    )
+    if session_ids is not None:
+        statement = statement.where(
+            col(SessionRecommendation.session_id).in_(session_ids)
+        )
+    violated: set[uuid.UUID] = set()
+    for session_id, total, highs in session.exec(statement).all():
+        charts = [HIGH_CHART_NUMBER] * int(highs) + [HIGH_CHART_NUMBER + 1] * (
+            int(total) - int(highs)
+        )
+        if recommendation_rule_violations(charts):
+            violated.add(session_id)
+    return violated
 
 
 def parse_chart_number(raw: str) -> int:
