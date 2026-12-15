@@ -7,6 +7,14 @@
   <a class="btn btn-primary" href="{{ create_href }}">{{ create_label or "Создать" }}</a>
   {% endif %}
 </div>
+{% if notice %}
+<div class="alert alert-danger" role="alert">
+  {{ notice }}
+  {% if notice_href %}
+  <a class="alert-link" href="{{ notice_href }}">Мои рекомендации</a>
+  {% endif %}
+</div>
+{% endif %}
 {% if filters %}
 <form class="row g-2 mb-3" method="get">
   {% for field in filters %}

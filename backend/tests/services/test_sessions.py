@@ -4,8 +4,20 @@ from types import SimpleNamespace
 import pytest
 from sqlmodel import Session, select
 
+from app import crud
 from app.core.config import settings
-from app.models import Dictionary, User
+from app.models import (
+    Dictionary,
+    Dog,
+    Owner,
+    Recommendation,
+    SessionRecommendation,
+    Survey,
+    SurveySession,
+    SurveyVersion,
+    User,
+    UserCreate,
+)
 from app.services.sessions import (
     UNANSWERED_FILTER,
     SessionRecommendationError,
@@ -15,7 +27,10 @@ from app.services.sessions import (
     format_dog_age,
     parse_chart_number,
     parse_weight,
+    recommendation_rule_violations,
+    sessions_with_rule_violations,
 )
+from tests.utils.utils import random_lower_string
 
 
 def test_days_since_status_counts_calendar_days() -> None:
@@ -92,3 +107,108 @@ def test_answer_progress_maps_scale_and_skips_missing(db: Session) -> None:
     zero = answer_progress(db, {"value": 0}, {"min_value": -1, "max_value": 4}, "other")
     assert zero["show_bar"] is True
     assert zero["percent"] == 0
+
+
+def test_recommendation_rule_violations_counts_total_and_high_priority() -> None:
+    assert recommendation_rule_violations([]) == []
+    assert recommendation_rule_violations([0, 0]) == []
+    assert recommendation_rule_violations([0, 0, 1, 1, 1, 1]) == []
+    assert recommendation_rule_violations([0]) == [
+        "Высокая важность у 1 рекомендации, нужно ровно 2"
+    ]
+    assert recommendation_rule_violations([0, 0, 0]) == [
+        "Высокая важность у 3 рекомендаций, нужно ровно 2"
+    ]
+    assert recommendation_rule_violations([1, 1]) == [
+        "Высокая важность у 0 рекомендаций, нужно ровно 2"
+    ]
+    assert recommendation_rule_violations([0] * 11) == [
+        "Рекомендаций 11, допустимо не более 6",
+        "Высокая важность у 11 рекомендаций, нужно ровно 2",
+    ]
+    assert recommendation_rule_violations([0, 0, 1, 1, 1, 1, 1]) == [
+        "Рекомендаций 7, допустимо не более 6"
+    ]
+
+
+def _limit_session(db: Session, name: str) -> SurveySession:
+    owner = Owner(name=name)
+    dog = Dog(name=name)
+    survey = Survey(name=name, slug=f"limit-{random_lower_string()}")
+    db.add(owner)
+    db.add(dog)
+    db.add(survey)
+    db.commit()
+    db.refresh(owner)
+    db.refresh(dog)
+    db.refresh(survey)
+    version = SurveyVersion(survey_id=survey.id, version_num=1)
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    row = SurveySession(
+        owner_id=owner.id,
+        dog_id=dog.id,
+        survey_version_id=version.id,
+        status="draft",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _limit_assignment(
+    db: Session,
+    *,
+    user: User,
+    session_row: SurveySession,
+    chart_number: int,
+) -> None:
+    recommendation = Recommendation(
+        name=f"Пункт {chart_number}",
+        slug=f"limit-rec-{random_lower_string()}",
+        text="Текст.",
+    )
+    db.add(recommendation)
+    db.commit()
+    db.refresh(recommendation)
+    db.add(
+        SessionRecommendation(
+            user_id=user.id,
+            session_id=session_row.id,
+            recommendation_id=recommendation.id,
+            chart_number=chart_number,
+            weight=1.0,
+        )
+    )
+    db.commit()
+
+
+def test_sessions_with_rule_violations_ignores_other_users(db: Session) -> None:
+    author = crud.create_user(
+        session=db,
+        user_create=UserCreate(
+            email=f"limits-{random_lower_string()}@example.com",
+            password=f"Lim1-{random_lower_string()[:8]}",
+        ),
+    )
+    other = crud.create_user(
+        session=db,
+        user_create=UserCreate(
+            email=f"other-{random_lower_string()}@example.com",
+            password=f"Lim1-{random_lower_string()[:8]}",
+        ),
+    )
+    broken = _limit_session(db, "С нарушением")
+    valid = _limit_session(db, "Без нарушения")
+    _limit_assignment(db, user=author, session_row=broken, chart_number=0)
+    _limit_assignment(db, user=author, session_row=valid, chart_number=0)
+    _limit_assignment(db, user=author, session_row=valid, chart_number=0)
+    for _ in range(3):
+        _limit_assignment(db, user=other, session_row=valid, chart_number=0)
+
+    assert sessions_with_rule_violations(db, author.id) == {broken.id}
+    assert sessions_with_rule_violations(db, author.id, [valid.id]) == set()
+    assert sessions_with_rule_violations(db, author.id, []) == set()
+    assert sessions_with_rule_violations(db, other.id) == {valid.id}

@@ -69,6 +69,12 @@ body {
   --bs-navbar-brand-hover-color: var(--sidebar-primary-foreground);
 }
 
+.session-save {
+  min-width: 11rem;
+  font-weight: 700;
+  box-shadow: 0 0.35rem 0.9rem color-mix(in oklch, var(--primary) 40%, transparent);
+}
+
 .btn-primary {
   --bs-btn-color: var(--primary-foreground);
   --bs-btn-bg: var(--primary);
@@ -120,6 +126,14 @@ body {
   --bs-table-color: var(--foreground);
   --bs-table-striped-bg: var(--muted);
   --bs-table-hover-bg: var(--tint-blue);
+}
+
+.table > tbody > tr.table-danger > * {
+  --bs-table-bg: color-mix(in oklch, var(--destructive) 18%, var(--background));
+  --bs-table-bg-type: color-mix(in oklch, var(--destructive) 18%, var(--background));
+  --bs-table-color: var(--foreground);
+  background-color: color-mix(in oklch, var(--destructive) 18%, var(--background));
+  box-shadow: none;
 }
 
 .alert-danger {

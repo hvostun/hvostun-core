@@ -1495,7 +1495,11 @@ def test_session_recommendation_can_be_updated(client: TestClient, db: Session) 
     assert (
         f'formaction="/sessions/{session_row.id}/recommendations">Добавить' in accordion
     )
-    assert "formnovalidate>Сохранить" in accordion
+    assert "formnovalidate>Сохранить" not in accordion
+    header = page.text.split('id="recommendations-accordion"', 1)[0]
+    assert 'form="session-recommendations"' in header
+    assert "session-save" in header
+    assert "btn-lg" in header
     assert "formnovalidate" in accordion.split("Удалить", 1)[0]
     assert f'/sessions/{session_row.id}/recommendations/{row.id}"' not in page.text
     response = post(
@@ -2111,6 +2115,7 @@ def test_expert_access_matrix(client: TestClient, db: Session) -> None:
     assert "Ваша задача:" in home.text
     assert "Сначала сводка, потом детали" in home.text
     assert "Назначьте рекомендации" in home.text
+    assert "ровно две из них с важностью" in home.text
     assert "Начать разметку" in home.text
     blocked = post(
         client,
@@ -4407,6 +4412,146 @@ def test_superuser_can_grant_and_revoke_role_permissions(
         assert "Сохранить" not in client.get(f"/dogs/{dog.id}").text
     finally:
         reset_permission_matrix(db)
+
+
+def _row_html(html: str, name: str) -> str:
+    for chunk in html.split("<tr"):
+        row = chunk.split("</tr>", 1)[0]
+        if name in row:
+            return row
+    raise AssertionError(name)
+
+
+def test_save_shows_recommendation_limits_without_blocking(
+    client: TestClient, db: Session
+) -> None:
+    session_row, recommendation, _user = _session_with_recommendation_catalog(db)
+    _login_superuser(client)
+    added = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations",
+        data={"catalog_id": str(recommendation.id)},
+        follow_redirects=False,
+    )
+    assert added.status_code == 303
+    saved_row = db.exec(
+        select(SessionRecommendation).where(
+            SessionRecommendation.session_id == session_row.id
+        )
+    ).one()
+    saved = post(
+        client,
+        f"/sessions/{session_row.id}/recommendations/save",
+        data={
+            "recommendation_id": [str(saved_row.id)],
+            "chart_number": ["0"],
+            "weight": ["1"],
+            "comment": ["оставляем"],
+        },
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    assert saved.headers["location"] == f"/sessions/{session_row.id}"
+    db.refresh(saved_row)
+    assert saved_row.comment == "оставляем"
+    assert saved_row.chart_number == 0
+
+    page = client.get(f"/sessions/{session_row.id}")
+    assert page.status_code == 200
+    assert "alert-danger" in page.text
+    assert "Высокая важность у 1 рекомендации, нужно ровно 2" in page.text
+    assert "is-invalid" in page.text
+
+
+def test_sessions_list_warns_about_own_recommendation_limits(
+    client: TestClient, db: Session
+) -> None:
+    expert = _login_expert(client, db)
+    other = crud.create_user(
+        session=db,
+        user_create=UserCreate(
+            email=f"limits-other-{random_lower_string()}@example.com",
+            password=f"Lim1-{random_lower_string()[:8]}",
+        ),
+    )
+    broken = _survey_session_for_limits(db, "Плохая разметка")
+    valid = _survey_session_for_limits(db, "Ровная разметка")
+    _assign_limit(db, user_id=expert.id, session_id=broken.id, chart_number=0)
+    _assign_limit(db, user_id=expert.id, session_id=valid.id, chart_number=0)
+    _assign_limit(db, user_id=expert.id, session_id=valid.id, chart_number=0)
+    for _ in range(3):
+        _assign_limit(db, user_id=other.id, session_id=valid.id, chart_number=0)
+
+    queue = client.get("/sessions", params={"mine": "no", "filled": "0"})
+    assert queue.status_code == 200
+    assert "1 анкета с нарушением правил разметки" in queue.text
+    assert 'href="/sessions?mine=yes"' in queue.text
+    assert "Плохая разметка" not in queue.text
+
+    mine = client.get("/sessions", params={"mine": "yes", "filled": "0"})
+    assert "table-danger" in _row_html(mine.text, "Плохая разметка")
+    assert "table-danger" not in _row_html(mine.text, "Ровная разметка")
+
+
+def test_sessions_list_has_no_limit_notice_without_violations(
+    client: TestClient, db: Session
+) -> None:
+    _login_expert(client, db)
+    page = client.get("/sessions", params={"mine": "no"})
+    assert page.status_code == 200
+    assert "с нарушением правил разметки" not in page.text
+    assert 'href="/sessions?mine=yes"' not in page.text
+
+
+def _survey_session_for_limits(db: Session, dog_name: str) -> SurveySession:
+    owner = Owner(name=f"Владелец {dog_name}")
+    dog = Dog(name=dog_name)
+    survey = Survey(name=dog_name, slug=f"limit-page-{random_lower_string()}")
+    db.add(owner)
+    db.add(dog)
+    db.add(survey)
+    db.commit()
+    db.refresh(owner)
+    db.refresh(dog)
+    db.refresh(survey)
+    version = SurveyVersion(survey_id=survey.id, version_num=1)
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    row = SurveySession(
+        owner_id=owner.id,
+        dog_id=dog.id,
+        survey_version_id=version.id,
+        status="draft",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _assign_limit(
+    db: Session, *, user_id: uuid.UUID, session_id: uuid.UUID, chart_number: int
+) -> None:
+    recommendation = Recommendation(
+        name="Пункт",
+        slug=f"limit-page-rec-{random_lower_string()}",
+        text="Текст.",
+        status=RecommendationStatus.ACTIVE,
+    )
+    db.add(recommendation)
+    db.commit()
+    db.refresh(recommendation)
+    db.add(
+        SessionRecommendation(
+            user_id=user_id,
+            session_id=session_id,
+            recommendation_id=recommendation.id,
+            chart_number=chart_number,
+            weight=1.0,
+        )
+    )
+    db.commit()
 
 
 def test_permissions_save_rejects_garbage(client: TestClient) -> None:

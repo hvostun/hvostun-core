@@ -61,6 +61,8 @@ def list_context(
     create_href: str | None = None,
     create_label: str | None = None,
     link_key: str | None = None,
+    notice: str | None = None,
+    notice_href: str | None = None,
 ) -> dict[str, Any]:
     return {
         "request": request,
@@ -76,4 +78,6 @@ def list_context(
         "create_href": create_href,
         "create_label": create_label,
         "link_key": link_key,
+        "notice": notice,
+        "notice_href": notice_href,
     }
