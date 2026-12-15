@@ -16,7 +16,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # The Compose db-roles script creates this extension as a superuser.
+    # uuid-ossp is already installed in the cluster by a superuser.
     # hvostun_migrator cannot run CREATE EXTENSION, so skip it when present.
     bind = op.get_bind()
     exists = bind.execute(
