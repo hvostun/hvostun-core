@@ -69,10 +69,11 @@ if [[ "${1:-}" == "up" ]]; then
   # Same Trivy version and flags as ci.yml, regardless of what the host has installed.
   # Debian has HIGH CVEs without a fixed package; a rebuild cannot remove them.
   # mirror.gcr.io times out from the Selectel host, so ghcr.io goes first.
+  # Secret scanning stalls on the small host; ci.yml already scans secrets.
   docker run --rm \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v hvostun-trivy-cache:/root/.cache/trivy \
-    "$trivy_image" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+    "$trivy_image" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
     --db-repository ghcr.io/aquasecurity/trivy-db:2 \
     --db-repository mirror.gcr.io/aquasec/trivy-db:2 \
     --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 \
