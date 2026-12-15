@@ -18,7 +18,7 @@ OUT="${BACKUP_DIR}/${DB_NAME}_${STAMP}.sql"
 LATEST="${BACKUP_DIR}/${DB_NAME}.sql"
 
 if [[ "${BACKUP_COMPOSE_FILES:-}" == "deploy" ]]; then
-  compose=(docker compose -f compose.yml -f compose.deploy.yml)
+  compose=(docker compose -f compose.deploy.yml)
 else
   compose=(docker compose)
 fi
