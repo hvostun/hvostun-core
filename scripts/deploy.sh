@@ -24,7 +24,14 @@ if [[ ! "${BACKEND_IMAGE:-}" =~ ^ghcr\.io/hvostun/hvostun-backend@sha256:[0-9a-f
   exit 1
 fi
 
-compose=(docker compose -f compose.yml -f compose.deploy.yml)
+for f in .env rag.env traefik-dynamic.yml; do
+  if [[ ! -f "$f" ]]; then
+    echo "missing host file ${ROOT}/${f}" >&2
+    exit 1
+  fi
+done
+
+compose=(docker compose -f compose.deploy.yml)
 config="$("${compose[@]}" config)"
 
 if grep -q -- '--api' <<<"$config"; then
@@ -44,8 +51,15 @@ else
   exit 1
 fi
 
-if grep -E -q 'published: "?(5432|8080|8090)"?' <<<"$config"; then
-  echo "deploy must not publish ports 5432, 8080, or 8090" >&2
+if ! "${compose[@]}" config --format json | python3 -c '
+import json, sys
+cfg = json.load(sys.stdin)
+for name, svc in cfg["services"].items():
+    for port in svc.get("ports") or []:
+        if port.get("host_ip") != "127.0.0.1":
+            sys.exit(name + " publishes a port beyond loopback")
+'; then
+  echo "deploy must publish ports on 127.0.0.1 only" >&2
   exit 1
 fi
 
