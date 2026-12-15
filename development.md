@@ -61,6 +61,26 @@ Stop a locally running FastAPI server before starting the Compose backend becaus
 
 **Note**: The first time you start the stack, it might take a minute for all the services to be ready. To monitor it, use `docker compose logs`, or `docker compose logs backend` for the backend service.
 
+## RAG (optional, local only)
+
+The `rag` service is declared only in `compose.override.yml` (not in production deploy). It builds from `./rag`, publishes host port `8001` → container `8000`, and is reachable as `http://rag:8000` inside the Compose network.
+
+- Swagger UI: <http://localhost:8001/docs>
+- Health: <http://localhost:8001/health>
+
+```bash
+cp rag/example.env rag/env.local   # fill GigaChat + embedding keys
+docker compose up -d --build rag
+curl -s http://localhost:8001/health
+```
+
+Index a PDF without HTTP (from `rag/`, with `env.local` loaded):
+
+```bash
+python local_rag.py build path/to/doc.pdf
+python local_rag.py query "Question" hybrid
+```
+
 ## Mailpit
 
 [Mailpit](https://mailpit.axllent.org) captures emails sent during local development instead of delivering them. The local backend connects to it at `localhost:1025`, and the Compose backend connects to the `mailpit` service. Captured emails are available at <http://localhost:8025>.
@@ -91,16 +111,14 @@ script pulls that digest, scans it with Trivy (`HIGH,CRITICAL`) before the
 pre-migration backup, and after `up -d` waits up to 120 seconds for `backend`
 to become healthy.
 
-Postgres roles, created by the one-shot `db-roles` service:
+Postgres roles already exist in the cluster. Compose does not create them:
 
 - `hvostun_migrator` owns the schema and is the `prestart` login.
 - `hvostun_app` is the backend login and can only read and write rows.
 - `postgres` stays the superuser used by backups and by host-side pytest.
 
-`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set. Do not
-reuse the local example values in production. After restoring a dump, or after
-migrating `hvostun_development` from the host as `postgres`, run
-`docker compose run --rm db-roles` so grants and ownership match the roles.
+`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set and must
+match those roles. Do not reuse the local example values in production.
 
 The backend reads local settings from the `.env` file (copy from `.env.example`). Docker Compose also uses it for variable interpolation and passes the settings each container needs.
 

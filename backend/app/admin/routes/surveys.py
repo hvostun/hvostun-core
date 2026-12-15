@@ -1,15 +1,16 @@
 import uuid
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import AdminUser, CurrentUser, SessionDep, is_admin
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Question, Scale, Survey, SurveyQuestion, SurveyVersion
+from app.models import Question, Scale, Survey, SurveyQuestion, SurveyVersion, User
 from app.pagination import execute_page, page_window
 from app.services import catalog
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -18,17 +19,17 @@ router = APIRouter()
 def surveys_page(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SURVEYS_VIEW)],
     page: int = 1,
     name: str = "",
-    slug: str = "",
+    description: str = "",
 ) -> Any:
     offset, limit, page = page_window(page, PAGE_SIZE)
     filters: list[Any] = []
     if name:
         filters.append(col(Survey.name).ilike(f"%{name}%"))
-    if slug:
-        filters.append(col(Survey.slug).ilike(f"%{slug}%"))
+    if description:
+        filters.append(col(Survey.description).ilike(f"%{description}%"))
     count_stmt = select(func.count()).select_from(Survey)
     stmt = (
         select(Survey, func.max(SurveyVersion.version_num))
@@ -53,11 +54,10 @@ def surveys_page(
             user=user,
             title="Анкеты",
             columns=[
-                {"key": "id", "label": "id"},
-                {"key": "name", "label": "name"},
-                {"key": "slug", "label": "slug"},
+                {"key": "id", "label": "Идентификатор"},
+                {"key": "name", "label": "Название"},
                 {"key": "version", "label": "Версия"},
-                {"key": "description", "label": "description"},
+                {"key": "description", "label": "Описание"},
             ],
             rows=[
                 {
@@ -65,7 +65,6 @@ def surveys_page(
                     "cells": {
                         "id": cell(survey.id),
                         "name": cell(survey.name),
-                        "slug": cell(survey.slug),
                         "version": cell(version_num),
                         "description": cell(survey.description),
                     },
@@ -75,10 +74,10 @@ def surveys_page(
             count=count,
             page=page,
             filters=[
-                {"name": "name", "label": "name", "value": name},
-                {"name": "slug", "label": "slug", "value": slug},
+                {"name": "name", "label": "Название", "value": name},
+                {"name": "description", "label": "Описание", "value": description},
             ],
-            filter_values={"name": name, "slug": slug},
+            filter_values={"name": name, "description": description},
         ),
     )
 
@@ -149,7 +148,7 @@ def _question_fields(
 def _survey_detail_response(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: User,
     survey_id: uuid.UUID,
     *,
     error: str | None = None,
@@ -170,15 +169,15 @@ def _survey_detail_response(
             "user": user,
             "survey": survey,
             "version": version,
-            "can_edit": is_admin(user),
+            "can_edit": has_permission(request, Permission.SURVEYS_EDIT),
             "error": error,
             "questions": _sort_questions(
                 questions if questions is not None else _question_fields(rows),
                 sort,
             ),
             "sort": _active_sort(sort),
-            "order_sort": _sort_header("order", "order", sort),
-            "display_sort": _sort_header("display_num", "display", sort),
+            "order_sort": _sort_header("Порядок", "order", sort),
+            "display_sort": _sort_header("Номер", "display", sort),
         },
         status_code=status_code,
     )
@@ -200,7 +199,7 @@ def _parse_display_num(raw: str) -> int:
 def survey_detail(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: Annotated[User, require_permission(Permission.SURVEYS_VIEW)],
     survey_id: uuid.UUID,
     sort: str = "",
 ) -> Any:
@@ -211,7 +210,7 @@ def survey_detail(
 def survey_questions_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.SURVEYS_EDIT)],
     survey_id: uuid.UUID,
     question_id: list[str] = Form(default=[]),
     display_num: list[str] = Form(default=[]),

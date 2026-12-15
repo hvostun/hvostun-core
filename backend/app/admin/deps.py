@@ -1,6 +1,6 @@
 import hmac
 import secrets
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, status
 from starlette.datastructures import MutableHeaders
@@ -10,7 +10,9 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core import security
 from app.core.config import settings
 from app.core.deps import SessionDep as SessionDep
-from app.models import User, UserGroup
+from app.models import User
+from app.services import catalog
+from app.services.permissions import Permission, effective_permissions
 
 COOKIE_NAME = "admin_access_token"
 CSRF_COOKIE_NAME = "admin_csrf"
@@ -43,23 +45,46 @@ def get_current_user(request: Request, session: SessionDep) -> User:
             status_code=status.HTTP_303_SEE_OTHER,
             headers={"Location": "/login"},
         )
+    perms = effective_permissions(session, user)
+    request.state.permissions = perms
+    if (
+        Permission.RECOMMENDATIONS_MODERATE in perms
+        and Permission.RECOMMENDATIONS_EDIT not in perms
+    ):
+        request.state.pending_recommendation_count = catalog.draft_recommendation_count(
+            session
+        )
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
 
 
-def is_admin(user: User) -> bool:
-    return user.is_superuser or user.group == UserGroup.ADMIN
+def has_permission(request: Request, permission: Permission) -> bool:
+    stored: object = getattr(request.state, "permissions", frozenset())
+    return isinstance(stored, frozenset) and permission in stored
 
 
-def get_current_admin(current_user: CurrentUser) -> User:
-    if not is_admin(current_user):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
-    return current_user
+def require_permission(permission: Permission) -> Any:
+    def _check(request: Request, user: CurrentUser) -> User:
+        if not has_permission(request, permission):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        return user
+
+    return Depends(_check)
 
 
-AdminUser = Annotated[User, Depends(get_current_admin)]
+def require_any_permission(*permissions: Permission) -> Any:
+    def _check(request: Request, user: CurrentUser) -> User:
+        if not any(has_permission(request, permission) for permission in permissions):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden"
+            )
+        return user
+
+    return Depends(_check)
 
 
 def get_current_superuser(current_user: CurrentUser) -> User:

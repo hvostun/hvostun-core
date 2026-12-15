@@ -15,6 +15,7 @@ from app.models.dog import (
     PlacementEvent,
     Shelter,
 )
+from app.models.permission import RolePermission
 from app.models.questionnairy import (
     AnswerEvent,
     AnswerEventPublic,
@@ -43,9 +44,9 @@ from app.models.questionnairy import (
 )
 from app.models.recommendation import (
     Recommendation,
-    RecommendationGroup,
     RecommendationPublic,
     RecommendationsPublic,
+    RecommendationStatus,
     SessionRecommendation,
     SessionRecommendationItemPublic,
     SessionRecommendationItemsPublic,
@@ -87,6 +88,7 @@ __all__ = [
     "PlacementCode",
     "PlacementEvent",
     "Question",
+    "RolePermission",
     "QuestionPublic",
     "QuestionsPublic",
     "Survey",
@@ -103,8 +105,8 @@ __all__ = [
     "SessionAnswerPublic",
     "SessionAnswersPublic",
     "Recommendation",
-    "RecommendationGroup",
     "RecommendationPublic",
+    "RecommendationStatus",
     "RecommendationsPublic",
     "SessionRecommendation",
     "SessionRecommendationItemPublic",

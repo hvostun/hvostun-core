@@ -1,17 +1,20 @@
 import uuid
 from datetime import date
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlmodel import col, func, select
 
-from app.admin.deps import AdminUser, CurrentUser, SessionDep
+from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Dog, DogStatus, Owner, Shelter
+from app.core.config import settings
+from app.models import Dog, DogStatus, Owner, Shelter, User
 from app.models.catalog_immutability import DomainValueValidationError
 from app.pagination import execute_page, page_window
 from app.services import dogs as dog_service
+from app.services import rag_compare
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -100,12 +103,15 @@ def _dog_form_from_row(dog: Dog) -> dict[str, str]:
 def _dog_detail_response(
     request: Request,
     session: SessionDep,
-    user: CurrentUser,
+    user: User,
     dog_id: uuid.UUID,
     *,
     error: str | None = None,
     status_code: int = 200,
     form: dict[str, str] | None = None,
+    question: str = "",
+    answers: tuple[rag_compare.RagAnswer, rag_compare.RagAnswer] | None = None,
+    system_prompt: str | None = None,
 ) -> Any:
     try:
         context = dog_service.get_dog_edit_context(session, dog_id)
@@ -123,7 +129,17 @@ def _dog_detail_response(
             "created_by": context.created_by,
             "statuses": [item.value for item in DogStatus],
             "form": form or _dog_form_from_row(context.dog),
+            "can_edit": has_permission(request, Permission.DOGS_EDIT),
             "error": error,
+            "sessions": rag_compare.list_dog_sessions(session, dog_id),
+            "rag_enabled": settings.rag_enabled,
+            "can_ask_rag": settings.rag_enabled
+            and has_permission(request, Permission.DOGS_ASK_RAG),
+            "question": question,
+            "answers": (
+                None if answers is None else {item.mode: item for item in answers}
+            ),
+            "system_prompt": system_prompt,
         },
         status_code=status_code,
     )
@@ -133,7 +149,7 @@ def _dog_detail_response(
 def dogs_page(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.DOGS_VIEW)],
     page: int = 1,
     name: str = "",
     status: str = "",
@@ -168,10 +184,10 @@ def dogs_page(
             user=user,
             title="Собаки",
             columns=[
-                {"key": "name", "label": "name"},
-                {"key": "status", "label": "status"},
-                {"key": "sex", "label": "sex"},
-                {"key": "breed", "label": "breed"},
+                {"key": "name", "label": "Имя"},
+                {"key": "status", "label": "Статус"},
+                {"key": "sex", "label": "Пол"},
+                {"key": "breed", "label": "Порода"},
                 {"key": "shelter", "label": "Приют"},
                 {"key": "owner", "label": "Владелец"},
             ],
@@ -192,8 +208,8 @@ def dogs_page(
             count=count,
             page=page,
             filters=[
-                {"name": "name", "label": "name", "value": name},
-                {"name": "status", "label": "status", "value": status},
+                {"name": "name", "label": "Имя", "value": name},
+                {"name": "status", "label": "Статус", "value": status},
             ],
             filter_values={"name": name, "status": status},
         ),
@@ -204,7 +220,7 @@ def dogs_page(
 def dog_detail(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.DOGS_VIEW)],
     dog_id: uuid.UUID,
 ) -> Any:
     return _dog_detail_response(request, session, user, dog_id)
@@ -214,7 +230,7 @@ def dog_detail(
 def dog_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.DOGS_EDIT)],
     dog_id: uuid.UUID,
     name: str = Form(""),
     sex: str = Form(""),
@@ -284,3 +300,51 @@ def dog_update(
             form=form,
         )
     return RedirectResponse(f"/dogs/{dog_id}", status_code=303)
+
+
+@router.post("/dogs/{dog_id}/ask")
+async def dog_ask(
+    request: Request,
+    session: SessionDep,
+    user: Annotated[User, require_permission(Permission.DOGS_ASK_RAG)],
+    dog_id: uuid.UUID,
+    question: str = Form(""),
+) -> Any:
+    text = question.strip()
+    if not text:
+        return _dog_detail_response(
+            request,
+            session,
+            user,
+            dog_id,
+            error="Введите вопрос",
+            status_code=400,
+            question=question,
+        )
+    if not settings.rag_enabled:
+        return _dog_detail_response(
+            request,
+            session,
+            user,
+            dog_id,
+            error="RAG не настроен",
+            status_code=400,
+            question=text,
+        )
+    try:
+        context = dog_service.get_dog_edit_context(session, dog_id)
+    except dog_service.DogNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    sessions = rag_compare.list_dog_sessions(session, dog_id)
+    latest = sessions[0].row if sessions else None
+    system_prompt = rag_compare.build_hybrid_system_prompt(session, context.dog, latest)
+    answers = await rag_compare.ask_both(text, system_prompt)
+    return _dog_detail_response(
+        request,
+        session,
+        user,
+        dog_id,
+        question=text,
+        answers=answers,
+        system_prompt=system_prompt,
+    )

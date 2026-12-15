@@ -28,10 +28,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Variable not set}
       POSTGRES_DB: hvostun_production
 
-  db-roles:
-    environment:
-      POSTGRES_DB: hvostun_production
-
   # Adminer is a local-only tool. Even if explicitly started in this
   # deployment composition, Traefik must not publish it.
   db-ui:
@@ -91,6 +87,21 @@ services:
       - traefik.http.middlewares.secure-headers.headers.frameDeny=true
       - traefik.http.middlewares.secure-headers.headers.referrerPolicy=same-origin
       - traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=default-src 'self'; style-src 'self' https://cdn.jsdelivr.net; style-src-attr 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'
+
+  # Образ с torch не собирается и не стартует на выкладке.
+  rag:
+    profiles: ["off"]
+
+  scheduler:
+    image: ${BACKEND_IMAGE:?Variable not set}
+    build: !reset null
+    restart: unless-stopped
+    depends_on:
+      prestart:
+        condition: service_completed_successfully
+    environment:
+      FASTAPI_ENV: production
+      DATABASE_URL: postgresql://hvostun_app:${POSTGRES_APP_PASSWORD:?Variable not set}@db:5432/hvostun_production
 
 volumes:
   traefik-certificates:
