@@ -111,16 +111,14 @@ script pulls that digest, scans it with Trivy (`HIGH,CRITICAL`) before the
 pre-migration backup, and after `up -d` waits up to 120 seconds for `backend`
 to become healthy.
 
-Postgres roles, created by the one-shot `db-roles` service:
+Postgres roles already exist in the cluster. Compose does not create them:
 
 - `hvostun_migrator` owns the schema and is the `prestart` login.
 - `hvostun_app` is the backend login and can only read and write rows.
 - `postgres` stays the superuser used by backups and by host-side pytest.
 
-`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set. Do not
-reuse the local example values in production. After restoring a dump, or after
-migrating `hvostun_development` from the host as `postgres`, run
-`docker compose run --rm db-roles` so grants and ownership match the roles.
+`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set and must
+match those roles. Do not reuse the local example values in production.
 
 The backend reads local settings from the `.env` file (copy from `.env.example`). Docker Compose also uses it for variable interpolation and passes the settings each container needs.
 

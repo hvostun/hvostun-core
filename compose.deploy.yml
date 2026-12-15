@@ -28,10 +28,6 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Variable not set}
       POSTGRES_DB: hvostun_production
 
-  db-roles:
-    environment:
-      POSTGRES_DB: hvostun_production
-
   # Adminer is a local-only tool. Even if explicitly started in this
   # deployment composition, Traefik must not publish it.
   db-ui:
