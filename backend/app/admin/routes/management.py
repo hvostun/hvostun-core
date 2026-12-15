@@ -4,14 +4,18 @@ from typing import Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from sqlmodel import col, func, select
+from sqlmodel import Session, col, func, select
 
 from app.admin.deps import AdminUser, SessionDep, SuperUser
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Owner, Recommendation, RecommendationGroup, User, UserGroup
+from app.models import Owner, Recommendation, User, UserGroup
 from app.pagination import execute_page, page_window
 from app.services import catalog
 from app.services import users as user_service
+from app.services.dictionaries import (
+    recommendation_group_codes,
+    recommendation_group_name,
+)
 
 router = APIRouter()
 
@@ -170,7 +174,7 @@ def _recommendation_form(
     slug: str = "",
     text: str = "",
     description: str = "",
-    group: str = RecommendationGroup.OTHER,
+    group: str = "other",
 ) -> dict[str, str]:
     return {
         "name": name,
@@ -191,8 +195,21 @@ def _recommendation_form_from_row(row: Recommendation) -> dict[str, str]:
     )
 
 
+def _recommendation_group_options(
+    session: Session, current: str, *, include_current: bool
+) -> list[dict[str, str]]:
+    codes = recommendation_group_codes(session)
+    if include_current and current and current not in codes:
+        codes.append(current)
+    return [
+        {"code": code, "label": recommendation_group_name(session, code)}
+        for code in codes
+    ]
+
+
 def _recommendation_form_response(
     request: Request,
+    session: Session,
     user: User,
     *,
     form: dict[str, str],
@@ -200,6 +217,9 @@ def _recommendation_form_response(
     error: str | None = None,
     status_code: int = 200,
 ) -> Any:
+    groups = _recommendation_group_options(
+        session, form["group"], include_current=target is not None
+    )
     return templates.TemplateResponse(
         request,
         "recommendation_form.html",
@@ -207,7 +227,7 @@ def _recommendation_form_response(
             "user": user,
             "target": target,
             "form": form,
-            "groups": [item.value for item in RecommendationGroup],
+            "groups": groups,
             "error": error,
             "is_create": target is None,
         },
@@ -231,8 +251,10 @@ def _recommendation_fields(
 
 
 @router.get("/recommendations/new")
-def recommendation_new(request: Request, user: AdminUser) -> Any:
-    return _recommendation_form_response(request, user, form=_recommendation_form())
+def recommendation_new(request: Request, session: SessionDep, user: AdminUser) -> Any:
+    return _recommendation_form_response(
+        request, session, user, form=_recommendation_form()
+    )
 
 
 @router.post("/recommendations/new")
@@ -244,12 +266,12 @@ def recommendation_create(
     slug: str = Form(""),
     text: str = Form(""),
     description: str = Form(""),
-    group: str = Form(RecommendationGroup.OTHER),
+    group: str = Form("other"),
 ) -> Any:
     form, error = _recommendation_fields(name, slug, text, description, group)
     if error:
         return _recommendation_form_response(
-            request, user, form=form, error=error, status_code=400
+            request, session, user, form=form, error=error, status_code=400
         )
     try:
         created = catalog.create_recommendation(
@@ -258,11 +280,11 @@ def recommendation_create(
             slug=slug.strip(),
             text=text.strip(),
             description=description.strip() or None,
-            group=RecommendationGroup(group),
+            group=group,
         )
     except (catalog.CatalogUpdateError, ValueError) as exc:
         return _recommendation_form_response(
-            request, user, form=form, error=str(exc), status_code=400
+            request, session, user, form=form, error=str(exc), status_code=400
         )
     return RedirectResponse(f"/recommendations/{created.id}", status_code=303)
 
@@ -279,7 +301,11 @@ def recommendation_detail(
     except catalog.CatalogNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return _recommendation_form_response(
-        request, user, form=_recommendation_form_from_row(target), target=target
+        request,
+        session,
+        user,
+        form=_recommendation_form_from_row(target),
+        target=target,
     )
 
 
@@ -293,7 +319,7 @@ def recommendation_update(
     slug: str = Form(""),
     text: str = Form(""),
     description: str = Form(""),
-    group: str = Form(RecommendationGroup.OTHER),
+    group: str = Form("other"),
 ) -> Any:
     try:
         target = catalog.get_recommendation(session, recommendation_id)
@@ -302,7 +328,13 @@ def recommendation_update(
     form, error = _recommendation_fields(name, slug, text, description, group)
     if error:
         return _recommendation_form_response(
-            request, user, form=form, target=target, error=error, status_code=400
+            request,
+            session,
+            user,
+            form=form,
+            target=target,
+            error=error,
+            status_code=400,
         )
     try:
         catalog.update_recommendation(
@@ -312,12 +344,13 @@ def recommendation_update(
             slug=slug.strip(),
             text=text.strip(),
             description=description.strip() or None,
-            group=RecommendationGroup(group),
+            group=group,
         )
     except (catalog.CatalogUpdateError, ValueError) as exc:
         session.rollback()
         return _recommendation_form_response(
             request,
+            session,
             user,
             form=form,
             target=target,

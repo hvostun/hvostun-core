@@ -7,7 +7,6 @@ from sqlmodel import Session, col, func, select
 from app.models import (
     Question,
     Recommendation,
-    RecommendationGroup,
     Scale,
     ScaleType,
     Survey,
@@ -182,14 +181,14 @@ def create_recommendation(
     slug: str,
     text: str,
     description: str | None,
-    group: RecommendationGroup,
+    group: str,
 ) -> Recommendation:
     row = Recommendation(
         name=name,
         slug=slug,
         text=text,
         description=description,
-        group=group,
+        group=group.strip(),
     )
     session.add(row)
     try:
@@ -209,14 +208,14 @@ def update_recommendation(
     slug: str,
     text: str,
     description: str | None,
-    group: RecommendationGroup,
+    group: str,
 ) -> Recommendation:
     row = get_recommendation(session, recommendation_id)
     row.name = name
     row.slug = slug
     row.text = text
     row.description = description
-    row.group = group
+    row.group = group.strip()
     try:
         session.commit()
     except IntegrityError as exc:

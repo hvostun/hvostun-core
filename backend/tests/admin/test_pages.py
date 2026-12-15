@@ -1418,6 +1418,25 @@ def test_admin_can_create_and_edit_recommendation(
     form = client.get("/recommendations/new")
     assert form.status_code == 200
     assert "Новая рекомендация" in form.text
+    assert "Другое" in form.text
+    unknown_slug = f"unknown-{random_lower_string()}"
+    unknown = post(
+        client,
+        "/recommendations/new",
+        data={
+            "name": "Чужая группа",
+            "slug": unknown_slug,
+            "text": "Текст",
+            "description": "",
+            "group": "not-a-group",
+        },
+        follow_redirects=False,
+    )
+    assert unknown.status_code == 303
+    stored = db.exec(
+        select(Recommendation).where(Recommendation.slug == unknown_slug)
+    ).one()
+    assert stored.group == "not-a-group"
     slug = f"rec-{random_lower_string()}"
     created = post(
         client,

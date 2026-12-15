@@ -92,6 +92,32 @@ class Settings(BaseSettings):
     def emails_enabled(self) -> bool:
         return bool(self.SMTP_HOST and self.EMAILS_FROM_EMAIL)
 
+    MOBILE_CORS_ORIGINS: str = ""
+    MOBILE_COOKIE_NAME: str = "hvostun_session"
+    MOBILE_COOKIE_SECURE: bool = True
+    OTP_TTL_SECONDS: int = 600
+    OTP_RESEND_SECONDS: int = 45
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_EMAIL_RATE_LIMIT: int = 5
+    OTP_IP_RATE_LIMIT: int = 15
+    OTP_RATE_WINDOW_SECONDS: int = 900
+    SESSION_TTL_DAYS: int = 30
+    SESSION_SLIDING_RENEW_HOURS: int = 24
+    RANDOMIZATION_SEED: str = "hvostun-lg1-2027-v1"
+    MOBILE_STATIC_BASE_URL: str = "/static/mobile/categories"
+    MOBILE_CBARQ_SURVEY_SLUG: str = "c-barq-short-42"
+    PORTRAIT_TIMEOUT_SECONDS: float = 25.0
+    CHAT_TIMEOUT_SECONDS: float = 25.0
+    DYNAMICS_DELTA_THRESHOLD: float = 0.6
+    DYNAMICS_TIE_BREAK: Literal["improved_first", "attention_first"] = "improved_first"
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def mobile_cors_origins(self) -> list[str]:
+        return [
+            item.strip() for item in self.MOBILE_CORS_ORIGINS.split(",") if item.strip()
+        ]
+
     EMAIL_TEST_USER: EmailStr = "test@example.com"
     FIRST_SUPERUSER: EmailStr
     FIRST_SUPERUSER_PASSWORD: str

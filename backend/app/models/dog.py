@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from enum import StrEnum
 
-from sqlalchemy import Index, Text
+from sqlalchemy import CheckConstraint, Index, Text, UniqueConstraint, text
 from sqlmodel import Field, SQLModel
 
 from app.models.base import UUID_PK_KWARGS, CreatedAtMixin, TimestampMixin
@@ -39,6 +39,12 @@ class Shelter(TimestampMixin, SQLModel, table=True):
 
 class Owner(TimestampMixin, SQLModel, table=True):
     __tablename__ = "owners"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        CheckConstraint(
+            "cohort IN ('pilot', 'paid_partner', 'organic')",
+            name="ck_owners_cohort",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -49,6 +55,23 @@ class Owner(TimestampMixin, SQLModel, table=True):
     email: str | None = Field(default=None, max_length=255, unique=True)
     phone: str | None = Field(default=None, max_length=64)
     contact: str | None = Field(default=None, max_length=255)
+    onboarding_completed: bool = Field(
+        default=False,
+        sa_column_kwargs={"nullable": False, "server_default": text("false")},
+    )
+    is_active: bool = Field(
+        default=True,
+        sa_column_kwargs={"nullable": False, "server_default": text("true")},
+    )
+    cohort: str = Field(
+        default="pilot",
+        sa_type=Text,
+        sa_column_kwargs={"nullable": False, "server_default": text("'pilot'")},
+    )
+    utm_source: str | None = Field(default=None, sa_type=Text)
+    utm_medium: str | None = Field(default=None, sa_type=Text)
+    utm_campaign: str | None = Field(default=None, sa_type=Text)
+    partner_code: str | None = Field(default=None, sa_type=Text)
 
 
 class Dog(TimestampMixin, SQLModel, table=True):
@@ -58,6 +81,33 @@ class Dog(TimestampMixin, SQLModel, table=True):
         Index("ix_dogs_owner_id", "owner_id"),
         Index("ix_dogs_assigned_volunteer_id", "assigned_volunteer_id"),
         Index("ix_dogs_created_by_id", "created_by_id"),
+        UniqueConstraint("pseudo_id", name="uq_dogs_pseudo_id"),
+        UniqueConstraint("owner_id", "pseudo_id", name="uq_dogs_owner_pseudo"),
+        CheckConstraint(
+            "profile_status IN ('none', 'partial', 'done')",
+            name="ck_dogs_profile_status",
+        ),
+        CheckConstraint(
+            "age_bucket IS NULL OR age_bucket IN "
+            "('under_6m', '6_12m', '1_3y', '3_7y', 'over_7y', 'unknown')",
+            name="ck_dogs_age_bucket",
+        ),
+        CheckConstraint(
+            "origin IS NULL OR origin IN "
+            "('shelter', 'foster', 'street', 'previous_owner', 'breeder', 'other')",
+            name="ck_dogs_origin",
+        ),
+        CheckConstraint(
+            "first_dog_experience IS NULL OR first_dog_experience IN "
+            "('yes', 'had_before', 'have_other_dogs')",
+            name="ck_dogs_first_dog_experience",
+        ),
+        Index(
+            "uq_dogs_owner_mobile_profile",
+            "owner_id",
+            unique=True,
+            postgresql_where=text("profile_status IN ('partial', 'done')"),
+        ),
     )
 
     id: uuid.UUID = Field(
@@ -93,6 +143,23 @@ class Dog(TimestampMixin, SQLModel, table=True):
     created_by_id: uuid.UUID | None = Field(
         default=None, foreign_key="users.id", ondelete="RESTRICT"
     )
+    pseudo_id: uuid.UUID = Field(
+        default_factory=uuid.uuid4,
+        sa_column_kwargs={
+            "nullable": False,
+            "server_default": text("uuid_generate_v4()"),
+        },
+    )
+    profile_status: str = Field(
+        default="none",
+        sa_type=Text,
+        sa_column_kwargs={"nullable": False, "server_default": text("'none'")},
+    )
+    name_genitive: str | None = Field(default=None, sa_type=Text)
+    age_bucket: str | None = Field(default=None, sa_type=Text)
+    origin: str | None = Field(default=None, sa_type=Text)
+    first_dog_experience: str | None = Field(default=None, sa_type=Text)
+    home_since: date | None = None
 
 
 class DogChip(CreatedAtMixin, SQLModel, table=True):

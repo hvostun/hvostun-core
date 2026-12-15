@@ -105,6 +105,10 @@ class CsrfCookieMiddleware:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = scope.get("path")
+        if isinstance(path, str) and path.startswith("/api/v1"):
+            await self.app(scope, receive, send)
+            return
         request = Request(scope, receive)
         token = request.cookies.get(CSRF_COOKIE_NAME)
         if token:

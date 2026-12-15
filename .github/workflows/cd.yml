@@ -212,11 +212,32 @@ jobs:
             echo "DOMAIN must be a hostname" >&2
             exit 1
           fi
-          body="$(curl --retry 10 --retry-all-errors --retry-delay 5 -fsS "https://${DOMAIN}/health")"
-          python3 -c 'import json,sys; assert json.load(sys.stdin) == {"status": "ok"}' <<<"$body"
-          ctype="$(curl --retry 10 --retry-all-errors --retry-delay 5 -fsS -o /dev/null -w '%{content_type}' "https://${DOMAIN}/login")"
+          headers="$RUNNER_TEMP/smoke-headers"
+          body="$RUNNER_TEMP/smoke-body"
+          show_response() {
+            echo "--- response headers" >&2
+            cat "$headers" >&2
+            echo "--- response body (first 2000 bytes)" >&2
+            head -c 2000 "$body" >&2
+            echo >&2
+          }
+          curl --retry 10 --retry-all-errors --retry-delay 5 -fsS -D "$headers" -o "$body" "https://${DOMAIN}/health"
+          if ! python3 -c '
+          import json, sys
+          try:
+              ok = json.load(sys.stdin) == {"status": "ok"}
+          except ValueError:
+              ok = False
+          sys.exit(0 if ok else 1)
+          ' <"$body"; then
+            echo "GET https://${DOMAIN}/health did not return {\"status\": \"ok\"}" >&2
+            show_response
+            exit 1
+          fi
+          ctype="$(curl --retry 10 --retry-all-errors --retry-delay 5 -fsS -D "$headers" -o "$body" -w '%{content_type}' "https://${DOMAIN}/login")"
           if [[ "${ctype,,}" != text/html* ]]; then
-            echo "GET /login did not return text/html" >&2
+            echo "GET https://${DOMAIN}/login returned Content-Type '${ctype}', expected text/html" >&2
+            show_response
             exit 1
           fi
           for port in 5432 8080 8090; do

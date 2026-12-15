@@ -7,10 +7,12 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from sqlalchemy import (
     CheckConstraint,
     Column,
+    DateTime,
     ForeignKeyConstraint,
     Index,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
@@ -237,6 +239,17 @@ class SurveySession(TimestampMixin, SQLModel, table=True):
         Index("ix_survey_sessions_owner_created", "owner_id", "created_at"),
         Index("ix_survey_sessions_dog_created", "dog_id", "created_at"),
         Index("ix_survey_sessions_status_created", "status", "created_at"),
+        Index(
+            "uq_survey_sessions_owner_cycle",
+            "owner_id",
+            "cycle_number",
+            unique=True,
+            postgresql_where=text("cycle_number IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "cycle_number IS NULL OR cycle_number > 0",
+            name="ck_survey_sessions_cycle_positive",
+        ),
     )
 
     id: uuid.UUID = Field(
@@ -253,6 +266,28 @@ class SurveySession(TimestampMixin, SQLModel, table=True):
     client_metadata: dict[str, Any] | None = Field(
         default=None,
         sa_column=Column(JSONB, nullable=True),
+    )
+    cycle_number: int | None = None
+    farthest_position: str | None = Field(default=None, sa_type=Text)
+    intake_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    free_answers_json: dict[str, Any] = Field(
+        default_factory=dict,
+        sa_column=Column(
+            JSONB,
+            nullable=False,
+            server_default=text("'{}'::jsonb"),
+        ),
+    )
+    domain_scores_json: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
+    )
+    finished_at: datetime | None = Field(
+        default=None,
+        sa_type=DateTime(timezone=True),  # type: ignore[call-overload]  # ty: ignore[invalid-argument-type]
     )
 
 
