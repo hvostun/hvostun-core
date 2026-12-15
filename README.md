@@ -43,7 +43,7 @@ hvostun-core/
 ### RAG (локально, опционально)
 
 Отдельный сервис под будущий K5: PDF → индекс (MinerU + LightRAG), ответы через LLM API.
-Сервис описан в `compose.yml`. На выкладке (`compose.deploy.yml`) он выключен профилем: образ с torch не собирается. Backend ходит в него, если задан `RAG_URL`.
+Сервис описан в `compose.yml`. На выкладке (`compose.deploy.yml`) образ не собирается: `RAG_IMAGE` загружается на хост вручную. Backend ходит в него, если задан `RAG_URL`.
 
 1. Скопировать `rag/example.env` → `rag/env.local` и заполнить **все** ключи (`RqUID`, `ATOKEN`, `EMBED_TOKEN`, …). Формат Compose: `KEY=value` без пробелов вокруг `=`.
 2. GigaChat TLS: тот же CA, что у backend — `certs/russian_trusted_root_ca_pem.crt` (Compose монтирует `./certs` → `/certs`).
@@ -74,9 +74,9 @@ python local_rag.py query "Вопрос" hybrid
 | Admin UI | Jinja2 + Bootstrap в `backend/app/admin` |
 | Web UI | Не реализован; `frontend/` — неподключённая заготовка |
 | DB UI | Adminer (`db-ui`), только local |
-| RAG | `rag/`: FastAPI + RAG-Anything/LightRAG; в `compose.yml`, на выкладке выключен |
+| RAG | `rag/`: FastAPI + RAG-Anything/LightRAG; на выкладке — готовый `RAG_IMAGE` |
 | ML | scikit-learn tabular (`RandomForest` + `LogisticRegression`); lockfile `uv.lock` |
-| Deploy | `compose.yml` + `compose.deploy.yml`: HTTPS `proxy` + `backend` + `db`; `db-ui` отключён |
+| Deploy | только `compose.deploy.yml` (Selectel): `proxy` на `127.0.0.1`, HTTPS через `tuna`, `backend` + `scheduler` + `rag` + `db` |
 
 Старт.
 
