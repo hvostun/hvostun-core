@@ -29,6 +29,7 @@ from app.models.mobile import (
     Portrait,
     UxLiteResponse,
 )
+from app.models.permission import RolePermission
 from app.models.questionnairy import (
     AnswerEvent,
     AnswerEventPublic,
@@ -59,6 +60,7 @@ from app.models.recommendation import (
     Recommendation,
     RecommendationPublic,
     RecommendationsPublic,
+    RecommendationStatus,
     SessionRecommendation,
     SessionRecommendationItemPublic,
     SessionRecommendationItemsPublic,
@@ -111,6 +113,7 @@ __all__ = [
     "PlacementCode",
     "PlacementEvent",
     "Question",
+    "RolePermission",
     "QuestionPublic",
     "QuestionsPublic",
     "Survey",
@@ -128,6 +131,7 @@ __all__ = [
     "SessionAnswersPublic",
     "Recommendation",
     "RecommendationPublic",
+    "RecommendationStatus",
     "RecommendationsPublic",
     "SessionRecommendation",
     "SessionRecommendationItemPublic",

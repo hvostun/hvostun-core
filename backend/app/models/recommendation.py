@@ -1,8 +1,10 @@
 import uuid
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 
 from sqlalchemy import (
+    CheckConstraint,
     Column,
     SmallInteger,
     Text,
@@ -15,8 +17,27 @@ from sqlmodel import Field, SQLModel
 from app.models.base import UUID_PK_KWARGS, TimestampMixin
 
 
+class RecommendationStatus(StrEnum):
+    DRAFT = "draft"
+    ACTIVE = "active"
+    CANCELED = "canceled"
+
+
+RECOMMENDATION_STATUS_LABELS: dict[RecommendationStatus, str] = {
+    RecommendationStatus.DRAFT: "на модерацию",
+    RecommendationStatus.ACTIVE: "видна всем",
+    RecommendationStatus.CANCELED: "отклонена",
+}
+
+
 class Recommendation(TimestampMixin, SQLModel, table=True):
     __tablename__ = "recommendations"  # pyright: ignore[reportAssignmentType]
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft', 'active', 'canceled')",
+            name="ck_recommendations_status",
+        ),
+    )
 
     id: uuid.UUID = Field(
         default_factory=uuid.uuid4,
@@ -56,6 +77,15 @@ class Recommendation(TimestampMixin, SQLModel, table=True):
         default=None,
         sa_column=Column(JSONB, nullable=True),
     )
+    status: RecommendationStatus = Field(
+        default=RecommendationStatus.DRAFT,
+        sa_column=Column(
+            "status",
+            Text,
+            nullable=False,
+            server_default="draft",
+        ),
+    )
 
 
 class RecommendationPublic(SQLModel):
@@ -65,6 +95,7 @@ class RecommendationPublic(SQLModel):
     text: str
     description: str | None = None
     group: str
+    status: RecommendationStatus
     created_at: datetime
     updated_at: datetime
 
@@ -75,13 +106,13 @@ class RecommendationsPublic(SQLModel):
 
 
 class SessionRecommendation(TimestampMixin, SQLModel, table=True):
-    __tablename__ = "session_recomendations"  # pyright: ignore[reportAssignmentType]
+    __tablename__ = "session_recommendations"  # pyright: ignore[reportAssignmentType]
     __table_args__ = (
         UniqueConstraint(
             "user_id",
             "session_id",
-            "recomendation_id",
-            name="uq_session_recomendations_user_session_recomendation",
+            "recommendation_id",
+            name="uq_session_recommendations_user_session_recommendation",
         ),
     )
 
@@ -96,7 +127,7 @@ class SessionRecommendation(TimestampMixin, SQLModel, table=True):
         ondelete="RESTRICT",
         index=True,
     )
-    recomendation_id: uuid.UUID = Field(
+    recommendation_id: uuid.UUID = Field(
         foreign_key="recommendations.id",
         ondelete="RESTRICT",
         index=True,
@@ -110,7 +141,7 @@ class SessionRecommendationPublic(SQLModel):
     id: uuid.UUID
     user_id: uuid.UUID
     session_id: uuid.UUID
-    recomendation_id: uuid.UUID
+    recommendation_id: uuid.UUID
     chart_number: int
     weight: float
     comment: str | None = None

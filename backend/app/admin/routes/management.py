@@ -1,21 +1,31 @@
 import uuid
 from collections.abc import Callable
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
-from sqlmodel import Session, col, func, select
+from sqlmodel import col, func, select
 
-from app.admin.deps import AdminUser, SessionDep, SuperUser
+from app.admin.deps import (
+    SessionDep,
+    has_permission,
+    require_any_permission,
+    require_permission,
+)
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
-from app.models import Owner, Recommendation, User, UserGroup
+from app.models import (
+    Owner,
+    Recommendation,
+    RecommendationStatus,
+    User,
+    UserGroup,
+)
+from app.models.recommendation import RECOMMENDATION_STATUS_LABELS
 from app.pagination import execute_page, page_window
 from app.services import catalog
+from app.services import dictionaries as dictionary_service
 from app.services import users as user_service
-from app.services.dictionaries import (
-    recommendation_group_codes,
-    recommendation_group_name,
-)
+from app.services.permissions import Permission
 
 router = APIRouter()
 
@@ -32,11 +42,13 @@ def _render_list(
     filters_sql: list[Any],
     columns: list[dict[str, str]],
     row_cells: Any,
-    filters: list[dict[str, str]],
+    filters: list[Any],
     filter_values: dict[str, str],
     row_href: Callable[[Any], str | None] | None = None,
+    row_class: Callable[[Any], str] | None = None,
     create_href: str | None = None,
     create_label: str | None = None,
+    link_key: str | None = None,
 ) -> Any:
     offset, limit, page = page_window(page, PAGE_SIZE)
     count_stmt = select(func.count()).select_from(model)
@@ -61,6 +73,7 @@ def _render_list(
             rows=[
                 {
                     "href": row_href(row) if row_href else None,
+                    "class": row_class(row) if row_class else "",
                     "cells": row_cells(row),
                 }
                 for row in rows
@@ -71,6 +84,7 @@ def _render_list(
             filter_values=filter_values,
             create_href=create_href,
             create_label=create_label,
+            link_key=link_key,
         ),
     )
 
@@ -79,7 +93,7 @@ def _render_list(
 def owners_page(
     request: Request,
     session: SessionDep,
-    user: SuperUser,
+    user: Annotated[User, require_permission(Permission.OWNERS_VIEW)],
     page: int = 1,
     name: str = "",
     email: str = "",
@@ -102,11 +116,11 @@ def owners_page(
         statement=select(Owner).order_by(col(Owner.created_at).desc()),
         filters_sql=filters_sql,
         columns=[
-            {"key": "id", "label": "id"},
-            {"key": "name", "label": "name"},
-            {"key": "email", "label": "email"},
-            {"key": "phone", "label": "phone"},
-            {"key": "contact", "label": "contact"},
+            {"key": "id", "label": "Идентификатор"},
+            {"key": "name", "label": "Имя"},
+            {"key": "email", "label": "Эл. почта"},
+            {"key": "phone", "label": "Телефон"},
+            {"key": "contact", "label": "Контакт"},
         ],
         row_cells=lambda row: {
             "id": cell(row.id),
@@ -116,9 +130,9 @@ def owners_page(
             "contact": cell(row.contact),
         },
         filters=[
-            {"name": "name", "label": "name", "value": name},
-            {"name": "email", "label": "email", "value": email},
-            {"name": "phone", "label": "phone", "value": phone},
+            {"name": "name", "label": "Имя", "value": name},
+            {"name": "email", "label": "Эл. почта", "value": email},
+            {"name": "phone", "label": "Телефон", "value": phone},
         ],
         filter_values={"name": name, "email": email, "phone": phone},
     )
@@ -128,16 +142,64 @@ def owners_page(
 def recommendations_page(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_VIEW)],
     page: int = 1,
-    name: str = "",
-    slug: str = "",
+    status: str = "",
+    group: str = "",
 ) -> Any:
     filters_sql: list[Any] = []
-    if name:
-        filters_sql.append(col(Recommendation.name).ilike(f"%{name}%"))
-    if slug:
-        filters_sql.append(col(Recommendation.slug).ilike(f"%{slug}%"))
+    can_edit_full = has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+    can_moderate = has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+    show_status = (
+        can_edit_full
+        or can_moderate
+        or has_permission(request, Permission.RECOMMENDATIONS_VIEW_ALL_STATUSES)
+    )
+    visible_statuses = (
+        RecommendationStatus.DRAFT,
+        RecommendationStatus.ACTIVE,
+        RecommendationStatus.CANCELED,
+    )
+    chosen = status if status in {item.value for item in visible_statuses} else ""
+    categories = dictionary_service.recommendation_category_options(session)
+    category_labels = {item["value"]: item["label"] for item in categories}
+    chosen_group = group if group in category_labels else ""
+    if not show_status:
+        filters_sql.append(Recommendation.status == RecommendationStatus.ACTIVE)
+    elif chosen:
+        filters_sql.append(Recommendation.status == RecommendationStatus(chosen))
+    if chosen_group:
+        filters_sql.append(Recommendation.group == chosen_group)
+    columns: list[dict[str, str]] = [
+        {"key": "group", "label": "Категория"},
+        {"key": "name", "label": "Название"},
+        {"key": "description", "label": "Описание"},
+    ]
+    if show_status:
+        columns.append({"key": "status", "label": "Статус"})
+    category_filter: dict[str, Any] = {
+        "name": "group",
+        "type": "select",
+        "label": "Категория",
+        "value": chosen_group,
+        "options": [{"value": "", "label": "Все"}, *categories],
+    }
+    status_filter: dict[str, Any] = {
+        "name": "status",
+        "type": "select",
+        "label": "Статус",
+        "value": chosen,
+        "options": [
+            {"value": "", "label": "Все"},
+            *[
+                {
+                    "value": item.value,
+                    "label": RECOMMENDATION_STATUS_LABELS[item],
+                }
+                for item in visible_statuses
+            ],
+        ],
+    }
     return _render_list(
         request=request,
         session=session,
@@ -146,25 +208,29 @@ def recommendations_page(
         title="Рекомендации",
         model=Recommendation,
         statement=select(Recommendation).order_by(
-            col(Recommendation.slug), col(Recommendation.created_at)
+            col(Recommendation.name), col(Recommendation.created_at)
         ),
         filters_sql=filters_sql,
-        columns=[
-            {"key": "name", "label": "name"},
-            {"key": "description", "label": "description"},
-        ],
+        columns=columns,
         row_cells=lambda row: {
+            "group": cell(category_labels.get(row.group, row.group)),
             "name": cell(row.name),
             "description": cell(row.description),
+            "status": cell(RECOMMENDATION_STATUS_LABELS[row.status]),
         },
-        filters=[
-            {"name": "name", "label": "name", "value": name},
-            {"name": "slug", "label": "slug", "value": slug},
-        ],
-        filter_values={"name": name, "slug": slug},
+        row_class=lambda row: (
+            "recommendation-pending" if row.status == RecommendationStatus.DRAFT else ""
+        ),
+        filters=[category_filter, *([status_filter] if show_status else [])],
+        filter_values={"group": chosen_group, "status": chosen},
         row_href=lambda row: f"/recommendations/{row.id}",
-        create_href="/recommendations/new",
+        create_href=(
+            "/recommendations/new"
+            if has_permission(request, Permission.RECOMMENDATIONS_CREATE)
+            else None
+        ),
         create_label="Создать",
+        link_key="name",
     )
 
 
@@ -174,7 +240,8 @@ def _recommendation_form(
     slug: str = "",
     text: str = "",
     description: str = "",
-    group: str = "other",
+    group: str = "",
+    status: str = "",
 ) -> dict[str, str]:
     return {
         "name": name,
@@ -182,6 +249,7 @@ def _recommendation_form(
         "text": text,
         "description": description,
         "group": group,
+        "status": status,
     }
 
 
@@ -192,34 +260,31 @@ def _recommendation_form_from_row(row: Recommendation) -> dict[str, str]:
         text=row.text,
         description=row.description or "",
         group=row.group,
+        status=RecommendationStatus(row.status).value,
     )
 
 
-def _recommendation_group_options(
-    session: Session, current: str, *, include_current: bool
-) -> list[dict[str, str]]:
-    codes = recommendation_group_codes(session)
-    if include_current and current and current not in codes:
-        codes.append(current)
-    return [
-        {"code": code, "label": recommendation_group_name(session, code)}
-        for code in codes
-    ]
+def _recommendation_edit_mode(request: Request, target: Recommendation | None) -> str:
+    if target is None:
+        return "create"
+    if has_permission(request, Permission.RECOMMENDATIONS_EDIT):
+        return "full"
+    if has_permission(request, Permission.RECOMMENDATIONS_MODERATE):
+        return "moderate"
+    return "view"
 
 
 def _recommendation_form_response(
     request: Request,
-    session: Session,
+    session: SessionDep,
     user: User,
     *,
     form: dict[str, str],
     target: Recommendation | None = None,
     error: str | None = None,
     status_code: int = 200,
+    can_edit: bool | None = None,
 ) -> Any:
-    groups = _recommendation_group_options(
-        session, form["group"], include_current=target is not None
-    )
     return templates.TemplateResponse(
         request,
         "recommendation_form.html",
@@ -227,16 +292,37 @@ def _recommendation_form_response(
             "user": user,
             "target": target,
             "form": form,
-            "groups": groups,
+            "groups": dictionary_service.recommendation_category_options(
+                session,
+                current=None if target is None else target.group,
+            ),
+            "statuses": [
+                {"value": item.value, "label": RECOMMENDATION_STATUS_LABELS[item]}
+                for item in RecommendationStatus
+            ],
             "error": error,
             "is_create": target is None,
+            "edit_mode": _recommendation_edit_mode(request, target),
+            "can_edit": (
+                (
+                    has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+                    or has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+                )
+                if can_edit is None
+                else can_edit
+            ),
         },
         status_code=status_code,
     )
 
 
 def _recommendation_fields(
-    name: str, slug: str, text: str, description: str, group: str
+    name: str,
+    slug: str,
+    text: str,
+    description: str,
+    group: str,
+    status: str = "",
 ) -> tuple[dict[str, str], str | None]:
     form = _recommendation_form(
         name=name,
@@ -244,16 +330,62 @@ def _recommendation_fields(
         text=text,
         description=description,
         group=group,
+        status=status,
     )
     if not name.strip() or not slug.strip() or not text.strip():
-        return form, "Название, slug и текст обязательны"
+        return form, "Название, код и текст обязательны"
     return form, None
 
 
+def _parse_recommendation_status(raw: str) -> RecommendationStatus | None:
+    try:
+        return RecommendationStatus(raw)
+    except ValueError:
+        return None
+
+
+def _accepted_category(
+    session: SessionDep, raw: str, *, current: str | None = None
+) -> str | None:
+    text = raw.strip()
+    if not text:
+        stored = "" if current is None else current.strip()
+        return stored or None
+    allowed = {
+        item["value"]
+        for item in dictionary_service.recommendation_category_options(session)
+    }
+    if current and current.strip():
+        allowed.add(current.strip())
+    return text if text in allowed else None
+
+
+def _create_status(request: Request, raw: str) -> RecommendationStatus | None:
+    if not (
+        has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+        and not has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+    ):
+        return RecommendationStatus.DRAFT
+    if not raw.strip():
+        return RecommendationStatus.DRAFT
+    return _parse_recommendation_status(raw)
+
+
 @router.get("/recommendations/new")
-def recommendation_new(request: Request, session: SessionDep, user: AdminUser) -> Any:
+def recommendation_new(
+    request: Request,
+    session: SessionDep,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_CREATE)],
+) -> Any:
+    options = dictionary_service.recommendation_category_options(session)
     return _recommendation_form_response(
-        request, session, user, form=_recommendation_form()
+        request,
+        session,
+        user,
+        form=_recommendation_form(
+            group=options[0]["value"] if options else "",
+            status=RecommendationStatus.DRAFT.value,
+        ),
     )
 
 
@@ -261,26 +393,56 @@ def recommendation_new(request: Request, session: SessionDep, user: AdminUser) -
 def recommendation_create(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_CREATE)],
     name: str = Form(""),
-    slug: str = Form(""),
-    text: str = Form(""),
     description: str = Form(""),
-    group: str = Form("other"),
+    group: str = Form(""),
+    status: str = Form(""),
 ) -> Any:
-    form, error = _recommendation_fields(name, slug, text, description, group)
-    if error:
+    chosen = _create_status(request, status)
+    form = _recommendation_form(
+        name=name,
+        description=description,
+        group=group.strip(),
+        status=(chosen or RecommendationStatus.DRAFT).value,
+    )
+    if chosen is None:
         return _recommendation_form_response(
-            request, session, user, form=form, error=error, status_code=400
+            request,
+            session,
+            user,
+            form=form,
+            error="Неизвестный статус",
+            status_code=400,
+        )
+    if not name.strip() or not description.strip():
+        return _recommendation_form_response(
+            request,
+            session,
+            user,
+            form=form,
+            error="Название и описание обязательны",
+            status_code=400,
+        )
+    chosen_group = _accepted_category(session, group)
+    if chosen_group is None:
+        return _recommendation_form_response(
+            request,
+            session,
+            user,
+            form=form,
+            error="Неизвестная категория",
+            status_code=400,
         )
     try:
         created = catalog.create_recommendation(
             session,
             name=name.strip(),
-            slug=slug.strip(),
-            text=text.strip(),
-            description=description.strip() or None,
-            group=group,
+            slug=catalog.unique_recommendation_slug(session, name),
+            text="",
+            description=description.strip(),
+            group=chosen_group,
+            status=chosen,
         )
     except (catalog.CatalogUpdateError, ValueError) as exc:
         return _recommendation_form_response(
@@ -293,13 +455,23 @@ def recommendation_create(
 def recommendation_detail(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.RECOMMENDATIONS_VIEW)],
     recommendation_id: uuid.UUID,
 ) -> Any:
     try:
         target = catalog.get_recommendation(session, recommendation_id)
     except catalog.CatalogNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    show_status = (
+        has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+        or has_permission(request, Permission.RECOMMENDATIONS_MODERATE)
+        or has_permission(request, Permission.RECOMMENDATIONS_VIEW_ALL_STATUSES)
+    )
+    if not show_status and target.status not in (
+        RecommendationStatus.ACTIVE,
+        RecommendationStatus.DRAFT,
+    ):
+        raise HTTPException(status_code=404, detail="Recommendation not found")
     return _recommendation_form_response(
         request,
         session,
@@ -313,38 +485,116 @@ def recommendation_detail(
 def recommendation_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[
+        User,
+        require_any_permission(
+            Permission.RECOMMENDATIONS_EDIT,
+            Permission.RECOMMENDATIONS_MODERATE,
+        ),
+    ],
     recommendation_id: uuid.UUID,
     name: str = Form(""),
     slug: str = Form(""),
     text: str = Form(""),
     description: str = Form(""),
-    group: str = Form("other"),
+    group: str = Form(""),
+    status: str = Form(""),
 ) -> Any:
     try:
         target = catalog.get_recommendation(session, recommendation_id)
     except catalog.CatalogNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    form, error = _recommendation_fields(name, slug, text, description, group)
-    if error:
-        return _recommendation_form_response(
-            request,
-            session,
-            user,
-            form=form,
-            target=target,
-            error=error,
-            status_code=400,
+    moderate = has_permission(
+        request, Permission.RECOMMENDATIONS_MODERATE
+    ) and not has_permission(request, Permission.RECOMMENDATIONS_EDIT)
+    if moderate:
+        form = _recommendation_form_from_row(target)
+        form["description"] = description
+        form["group"] = group
+        form["status"] = status
+        parsed_status = _parse_recommendation_status(status)
+        if parsed_status is None:
+            return _recommendation_form_response(
+                request,
+                session,
+                user,
+                form=form,
+                target=target,
+                error="Неизвестный статус",
+                status_code=400,
+            )
+        saved_name = target.name
+        saved_slug = target.slug
+        saved_text = target.text
+        saved_description = description.strip() or None
+        chosen_group = _accepted_category(session, group, current=target.group)
+        if chosen_group is None:
+            return _recommendation_form_response(
+                request,
+                session,
+                user,
+                form=form,
+                target=target,
+                error="Неизвестная категория",
+                status_code=400,
+            )
+        saved_group = chosen_group
+    else:
+        form, error = _recommendation_fields(
+            name, slug, text, description, group, status
         )
+        if error:
+            return _recommendation_form_response(
+                request,
+                session,
+                user,
+                form=form,
+                target=target,
+                error=error,
+                status_code=400,
+            )
+        parsed_status = (
+            RecommendationStatus(target.status)
+            if not status.strip()
+            else _parse_recommendation_status(status)
+        )
+        if parsed_status is None:
+            return _recommendation_form_response(
+                request,
+                session,
+                user,
+                form=form,
+                target=target,
+                error="Неизвестный статус",
+                status_code=400,
+            )
+        saved_name = name.strip()
+        saved_slug = slug.strip()
+        saved_text = text.strip()
+        saved_description = description.strip() or None
+        chosen_group = _accepted_category(session, group, current=target.group)
+        if chosen_group is None:
+            return _recommendation_form_response(
+                request,
+                session,
+                user,
+                form=form,
+                target=target,
+                error="Неизвестная категория",
+                status_code=400,
+            )
+        saved_group = chosen_group
     try:
         catalog.update_recommendation(
             session,
             recommendation_id,
-            name=name.strip(),
-            slug=slug.strip(),
-            text=text.strip(),
-            description=description.strip() or None,
-            group=group,
+            name=saved_name,
+            slug=saved_slug,
+            text=saved_text,
+            description=saved_description,
+            group=saved_group,
+            status=parsed_status,
+            text_and_status_only=moderate,
         )
     except (catalog.CatalogUpdateError, ValueError) as exc:
         session.rollback()
@@ -364,7 +614,7 @@ def recommendation_update(
 def users_page(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_VIEW)],
     page: int = 1,
     email: str = "",
     full_name: str = "",
@@ -384,30 +634,32 @@ def users_page(
         statement=select(User).order_by(col(User.created_at).desc()),
         filters_sql=filters_sql,
         columns=[
-            {"key": "email", "label": "email"},
-            {"key": "full_name", "label": "full_name"},
-            {"key": "group", "label": "group"},
-            {"key": "is_superuser", "label": "is_superuser"},
-            {"key": "is_active", "label": "is_active"},
+            {"key": "email", "label": "Эл. почта"},
+            {"key": "full_name", "label": "Имя"},
+            {"key": "group", "label": "Группа"},
+            {"key": "is_superuser", "label": "Суперпользователь", "type": "checkbox"},
+            {"key": "is_active", "label": "Активен", "type": "checkbox"},
         ],
         row_cells=lambda row: {
             "email": cell(row.email),
             "full_name": cell(row.full_name),
             "group": cell(row.group),
-            "is_superuser": cell(row.is_superuser),
-            "is_active": cell(row.is_active),
+            "is_superuser": row.is_superuser,
+            "is_active": row.is_active,
         },
         filters=[
-            {"name": "email", "label": "email", "value": email},
+            {"name": "email", "label": "Эл. почта", "value": email},
             {
                 "name": "full_name",
-                "label": "full_name",
+                "label": "Имя",
                 "value": full_name,
             },
         ],
         filter_values={"email": email, "full_name": full_name},
         row_href=lambda row: f"/users/{row.id}",
-        create_href="/users/new",
+        create_href=(
+            "/users/new" if has_permission(request, Permission.USERS_EDIT) else None
+        ),
         create_label="Создать администратора",
     )
 
@@ -466,6 +718,7 @@ def _user_form_response(
             "groups": [item.value for item in UserGroup],
             "error": error,
             "is_create": target is None,
+            "can_edit": has_permission(request, Permission.USERS_EDIT),
             "can_manage_superusers": user.is_superuser,
         },
         status_code=status_code,
@@ -473,7 +726,10 @@ def _user_form_response(
 
 
 @router.get("/users/new")
-def user_new(request: Request, user: AdminUser) -> Any:
+def user_new(
+    request: Request,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
+) -> Any:
     return _user_form_response(request, user, form=_user_form())
 
 
@@ -481,7 +737,7 @@ def user_new(request: Request, user: AdminUser) -> Any:
 def user_create(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
     email: str = Form(""),
     password: str = Form(""),
     full_name: str = Form(""),
@@ -506,7 +762,7 @@ def user_create(
             request,
             user,
             form=form,
-            error="Только superuser может назначать флаг superuser",
+            error="Только суперпользователь может назначать флаг суперпользователя",
             status_code=403,
         )
     try:
@@ -532,7 +788,7 @@ def user_create(
 def user_detail(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_VIEW)],
     user_id: uuid.UUID,
 ) -> Any:
     try:
@@ -550,7 +806,7 @@ def user_detail(
 def user_update(
     request: Request,
     session: SessionDep,
-    user: AdminUser,
+    user: Annotated[User, require_permission(Permission.USERS_EDIT)],
     user_id: uuid.UUID,
     email: str = Form(""),
     password: str = Form(""),
@@ -583,7 +839,7 @@ def user_update(
             user,
             form=form,
             target=target,
-            error="Только superuser может назначать флаг superuser",
+            error="Только суперпользователь может назначать флаг суперпользователя",
             status_code=403,
         )
     try:

@@ -61,6 +61,26 @@ Stop a locally running FastAPI server before starting the Compose backend becaus
 
 **Note**: The first time you start the stack, it might take a minute for all the services to be ready. To monitor it, use `docker compose logs`, or `docker compose logs backend` for the backend service.
 
+## RAG (optional, local only)
+
+The `rag` service is declared only in `compose.override.yml` (not in production deploy). It builds from `./rag`, publishes host port `8001` → container `8000`, and is reachable as `http://rag:8000` inside the Compose network.
+
+- Swagger UI: <http://localhost:8001/docs>
+- Health: <http://localhost:8001/health>
+
+```bash
+cp rag/example.env rag/env.local   # fill GigaChat + embedding keys
+docker compose up -d --build rag
+curl -s http://localhost:8001/health
+```
+
+Index a PDF without HTTP (from `rag/`, with `env.local` loaded):
+
+```bash
+python local_rag.py build path/to/doc.pdf
+python local_rag.py query "Question" hybrid
+```
+
 ## Mailpit
 
 [Mailpit](https://mailpit.axllent.org) captures emails sent during local development instead of delivering them. The local backend connects to it at `localhost:1025`, and the Compose backend connects to the `mailpit` service. Captured emails are available at <http://localhost:8025>.
@@ -71,36 +91,34 @@ The main `compose.yml` file contains the configuration shared by the whole stack
 
 The `compose.override.yml` file adds local development settings, such as mounting the source code as a volume. Docker Compose also loads it automatically and applies it on top of `compose.yml`.
 
-The `compose.deploy.yml` file contains the deployment-specific settings, including HTTPS and automatic certificate handling. It is explicitly combined with `compose.yml` when deploying the application.
+The `compose.deploy.yml` file is the standalone production stack for the Selectel host (`/opt/hvostun-core`, shared with hvostun-web). It is used on its own, not on top of `compose.yml`. Traefik listens only on `127.0.0.1:${PROXY_PORT:-8081}` and routes by the file provider; the `tuna` service publishes it and terminates HTTPS on `TUNA_DOMAIN`. `rag` runs from a prebuilt `RAG_IMAGE` loaded on the host.
 
-Set a public `DOMAIN`, `LETSENCRYPT_EMAIL`, and production secrets, then deploy with:
+Host files next to `compose.deploy.yml` (not in git): `.env`, `rag.env`, `traefik-dynamic.yml`, `certs/`, `rag_storage/`. CD (`.github/workflows/cd.yml`) checks out the commit there over SSH and runs:
 
 ```bash
 BACKEND_IMAGE=ghcr.io/hvostun/hvostun-backend@sha256:<digest> bash scripts/deploy.sh up -d
 ```
 
-The deployment override forces `FASTAPI_ENV=production`, uses the
-`hvostun_production` database, runs Alembic and initial superuser setup in a
-one-shot `prestart` service, and does not start or expose `db-ui`.
+The stack forces `FASTAPI_ENV=production`, uses the `hvostun_production`
+database, and runs Alembic and initial superuser setup in a one-shot
+`prestart` service.
 
-`scripts/deploy.sh` refuses a config that enables Traefik `--api`, publishes
-`5432`, `8080`, or `8090`, or mounts the Docker socket into `proxy`. Traefik
-reads labels through `socket-proxy`. `BACKEND_IMAGE` must be
+`scripts/deploy.sh` refuses to run without the host files above, and refuses a
+config that enables Traefik `--api`, mounts the Docker socket into `proxy`, or
+publishes any port beyond `127.0.0.1`. `BACKEND_IMAGE` must be
 `ghcr.io/hvostun/hvostun-backend@sha256:` plus 64 hex characters. On `up`, the
 script pulls that digest, scans it with Trivy (`HIGH,CRITICAL`) before the
 pre-migration backup, and after `up -d` waits up to 120 seconds for `backend`
 to become healthy.
 
-Postgres roles, created by the one-shot `db-roles` service:
+Postgres roles already exist in the cluster. Compose does not create them:
 
 - `hvostun_migrator` owns the schema and is the `prestart` login.
 - `hvostun_app` is the backend login and can only read and write rows.
 - `postgres` stays the superuser used by backups and by host-side pytest.
 
-`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set. Do not
-reuse the local example values in production. After restoring a dump, or after
-migrating `hvostun_development` from the host as `postgres`, run
-`docker compose run --rm db-roles` so grants and ownership match the roles.
+`POSTGRES_APP_PASSWORD` and `POSTGRES_MIGRATOR_PASSWORD` must be set and must
+match those roles. Do not reuse the local example values in production.
 
 The backend reads local settings from the `.env` file (copy from `.env.example`). Docker Compose also uses it for variable interpolation and passes the settings each container needs.
 
@@ -116,7 +134,7 @@ docker compose watch
 
 The Postgres database name is `hvostun_{FASTAPI_ENV}` (local default: `hvostun_development`). Settings rewrites `DATABASE_URL` to that name, so `FASTAPI_ENV=test` always uses `hvostun_test`. Backend tests set `FASTAPI_ENV=test` and create/migrate `hvostun_test` on first run (`uv run pytest` from `backend/`, or `uv run bash scripts/test.sh`).
 
-The host `DATABASE_URL` stays the `postgres` superuser so pytest can create `hvostun_test`. Compose does not use that URL: `prestart` connects as `hvostun_migrator`, and `backend` connects as `hvostun_app`. Cookie `Secure` is set when `FASTAPI_ENV` is `staging` or `production`. Deployed Traefik adds HSTS, `nosniff`, `X-Frame-Options: DENY`, and a Content-Security-Policy, and limits `POST /login` to 5 requests per minute per client IP (burst 10). Admin POST forms require a double-submit CSRF token; logout is `POST /logout`.
+The host `DATABASE_URL` stays the `postgres` superuser so pytest can create `hvostun_test`. Compose does not use that URL: `prestart` connects as `hvostun_migrator`, and `backend` connects as `hvostun_app`. Cookie `Secure` is set when `FASTAPI_ENV` is `staging` or `production`. Production security headers and rate limits live in the host `traefik-dynamic.yml`. Admin POST forms require a double-submit CSRF token; logout is `POST /logout`.
 
 Dump the local development database (catalog and PII stay out of git):
 

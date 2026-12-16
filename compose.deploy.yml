@@ -1,53 +1,46 @@
-services:
-  proxy:
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - traefik-certificates:/certificates
-    # Do not add --api or --api.insecure. The local dashboard is compose.override.yml.
-    command:
-      - --providers.docker
-      - --providers.docker.endpoint=tcp://socket-proxy:2375
-      - --providers.docker.network=hvostun_public
-      - --providers.docker.exposedbydefault=false
-      - --entrypoints.http.address=:80
-      - --entrypoints.http.http.redirections.entrypoint.to=https
-      - --entrypoints.http.http.redirections.entrypoint.scheme=https
-      - --entrypoints.https.address=:443
-      - --certificatesresolvers.le.acme.email=${LETSENCRYPT_EMAIL:?Variable not set}
-      - --certificatesresolvers.le.acme.storage=/certificates/acme.json
-      - --certificatesresolvers.le.acme.tlschallenge=true
-      - --accesslog
-      - --log
+# Production stack for the Selectel host that also runs hvostun-web.
+# Standalone: deploy with `docker compose -f compose.deploy.yml`, not on top of compose.yml.
+# Nothing is built on the server. BACKEND_IMAGE comes from CD (GHCR digest),
+# RAG_IMAGE is loaded on the host by hand (torch image is too heavy for CI).
+# The only published port is loopback; tuna terminates HTTPS.
+#
+# Host files next to this one (not in git): .env, rag.env, traefik-dynamic.yml,
+# certs/, rag_storage/.
 
+name: hvostun-core
+
+services:
   db:
+    image: postgres:18.6@sha256:5a5a84b19854a9ffaa54082c166ff4ec27473a361e496e5ea167f298f2da9722
     restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - max_connections=30
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Variable not set}
       POSTGRES_DB: hvostun_production
-
-  db-roles:
-    environment:
-      POSTGRES_DB: hvostun_production
-
-  # Adminer is a local-only tool. Even if explicitly started in this
-  # deployment composition, Traefik must not publish it.
-  db-ui:
-    image: adminer:6.0.1
-    profiles: ["dev"]
-    restart: "no"
-    labels:
-      - traefik.enable=false
+    volumes:
+      - hvostun-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d hvostun_production"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
 
   prestart:
     image: ${BACKEND_IMAGE:?Variable not set}
-    build: !reset null
     depends_on:
       db:
         condition: service_healthy
     restart: "no"
+    mem_limit: 200m
     environment:
       PROJECT_NAME: ${PROJECT_NAME:?Variable not set}
       SECRET_KEY: ${SECRET_KEY:?Variable not set}
@@ -57,40 +50,135 @@ services:
       DATABASE_URL: postgresql://hvostun_migrator:${POSTGRES_MIGRATOR_PASSWORD:?Variable not set}@db:5432/hvostun_production
     command: ["bash", "scripts/prestart.sh"]
 
+  rag:
+    image: ${RAG_IMAGE:?Variable not set}
+    restart: unless-stopped
+    mem_limit: 256m
+    env_file:
+      - path: rag.env
+        required: true
+    environment:
+      RERANK_BY_DEFAULT: "false"
+    volumes:
+      - ./rag_storage:/app/rag_storage
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
   backend:
     image: ${BACKEND_IMAGE:?Variable not set}
-    build: !reset null
     restart: unless-stopped
+    mem_limit: 200m
+    depends_on:
+      prestart:
+        condition: service_completed_successfully
+      rag:
+        condition: service_healthy
+    command:
+      - fastapi
+      - run
+      - --workers
+      - ${BACKEND_WORKERS:-1}
+    environment:
+      PROJECT_NAME: ${PROJECT_NAME:?Variable not set}
+      SECRET_KEY: ${SECRET_KEY:?Variable not set}
+      FASTAPI_ENV: production
+      FIRST_SUPERUSER: ${FIRST_SUPERUSER:?Variable not set}
+      FIRST_SUPERUSER_PASSWORD: ${FIRST_SUPERUSER_PASSWORD:?Variable not set}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      EMAILS_FROM_EMAIL: ${EMAILS_FROM_EMAIL:-}
+      DATABASE_URL: postgresql://hvostun_app:${POSTGRES_APP_PASSWORD:?Variable not set}@db:5432/hvostun_production
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+      DAILY_STATS_TIME: ${DAILY_STATS_TIME:-11:00}
+      DAILY_STATS_TZ: ${DAILY_STATS_TZ:-Europe/Moscow}
+      RAG_URL: ${RAG_URL:-http://rag:8000}
+      RAG_TIMEOUT_SECONDS: ${RAG_TIMEOUT_SECONDS:-120}
+      GIGACHAT_AUTH_KEY: ${GIGACHAT_AUTH_KEY:-}
+      GIGACHAT_SCOPE: ${GIGACHAT_SCOPE:-GIGACHAT_API_PERS}
+      GIGACHAT_MODEL: ${GIGACHAT_MODEL:-GigaChat-2-Max}
+      GIGACHAT_CA_BUNDLE: ${GIGACHAT_CA_BUNDLE:-/certs/russian_trusted_root_ca_pem.crt}
+    volumes:
+      - ./certs:/certs:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  scheduler:
+    image: ${BACKEND_IMAGE:?Variable not set}
+    restart: unless-stopped
+    mem_limit: 128m
     depends_on:
       prestart:
         condition: service_completed_successfully
     environment:
+      PROJECT_NAME: ${PROJECT_NAME:?Variable not set}
+      SECRET_KEY: ${SECRET_KEY:?Variable not set}
       FASTAPI_ENV: production
+      FIRST_SUPERUSER: ${FIRST_SUPERUSER:?Variable not set}
+      FIRST_SUPERUSER_PASSWORD: ${FIRST_SUPERUSER_PASSWORD:?Variable not set}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      EMAILS_FROM_EMAIL: ${EMAILS_FROM_EMAIL:-}
       DATABASE_URL: postgresql://hvostun_app:${POSTGRES_APP_PASSWORD:?Variable not set}@db:5432/hvostun_production
-    labels:
-      - traefik.http.routers.backend-https.rule=Host(`${DOMAIN:?Variable not set}`)
-      - traefik.http.routers.backend-https.entrypoints=https
-      - traefik.http.routers.backend-https.tls=true
-      - traefik.http.routers.backend-https.tls.certresolver=le
-      - traefik.http.routers.backend-https.middlewares=secure-headers
-      - traefik.http.routers.backend-login.rule=Host(`${DOMAIN:?Variable not set}`) && Path(`/login`) && Method(`POST`)
-      - traefik.http.routers.backend-login.entrypoints=https
-      - traefik.http.routers.backend-login.tls=true
-      - traefik.http.routers.backend-login.tls.certresolver=le
-      - traefik.http.routers.backend-login.priority=100
-      - traefik.http.routers.backend-login.service=backend
-      - traefik.http.routers.backend-login.middlewares=login-ratelimit,secure-headers
-      - traefik.http.middlewares.login-ratelimit.ratelimit.average=5
-      - traefik.http.middlewares.login-ratelimit.ratelimit.period=1m
-      - traefik.http.middlewares.login-ratelimit.ratelimit.burst=10
-      - traefik.http.middlewares.login-ratelimit.ratelimit.sourcecriterion.ipstrategy.depth=0
-      # Dynamic bar widths in session_detail.html need style-src-attr.
-      - traefik.http.middlewares.secure-headers.headers.stsSeconds=31536000
-      - traefik.http.middlewares.secure-headers.headers.stsIncludeSubdomains=true
-      - traefik.http.middlewares.secure-headers.headers.contentTypeNosniff=true
-      - traefik.http.middlewares.secure-headers.headers.frameDeny=true
-      - traefik.http.middlewares.secure-headers.headers.referrerPolicy=same-origin
-      - traefik.http.middlewares.secure-headers.headers.contentSecurityPolicy=default-src 'self'; style-src 'self' https://cdn.jsdelivr.net; style-src-attr 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-}
+      DAILY_STATS_TIME: ${DAILY_STATS_TIME:-11:00}
+      DAILY_STATS_TZ: ${DAILY_STATS_TZ:-Europe/Moscow}
+    command: ["python", "scripts/telegram_daily_stats.py"]
+
+  # Do not add --api or --api.insecure, and do not mount docker.sock here.
+  proxy:
+    image: traefik:v3.7@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
+    restart: unless-stopped
+    mem_limit: 96m
+    ports:
+      - "127.0.0.1:${PROXY_PORT:-8081}:80"
+    volumes:
+      - ./traefik-dynamic.yml:/etc/traefik/dynamic.yml:ro
+    command:
+      - --providers.file.filename=/etc/traefik/dynamic.yml
+      - --providers.file.watch=true
+      - --entrypoints.http.address=:80
+      - --accesslog
+      - --log
+
+  tuna:
+    image: yuccastream/tuna:latest
+    restart: unless-stopped
+    mem_limit: 64m
+    command:
+      - http
+      - proxy:80
+      - --domain=${TUNA_DOMAIN:?Variable not set}
+      - --location=${TUNA_LOCATION:-ru}
+    environment:
+      TUNA_API_KEY: ${TUNA_API_KEY:?Variable not set}
+    depends_on:
+      - proxy
 
 volumes:
-  traefik-certificates:
+  hvostun-db-data:

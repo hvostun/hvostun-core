@@ -24,7 +24,14 @@ if [[ ! "${BACKEND_IMAGE:-}" =~ ^ghcr\.io/hvostun/hvostun-backend@sha256:[0-9a-f
   exit 1
 fi
 
-compose=(docker compose -f compose.yml -f compose.deploy.yml)
+for f in .env rag.env traefik-dynamic.yml; do
+  if [[ ! -f "$f" ]]; then
+    echo "missing host file ${ROOT}/${f}" >&2
+    exit 1
+  fi
+done
+
+compose=(docker compose -f compose.deploy.yml)
 config="$("${compose[@]}" config)"
 
 if grep -q -- '--api' <<<"$config"; then
@@ -44,8 +51,15 @@ else
   exit 1
 fi
 
-if grep -E -q 'published: "?(5432|8080|8090)"?' <<<"$config"; then
-  echo "deploy must not publish ports 5432, 8080, or 8090" >&2
+if ! "${compose[@]}" config --format json | python3 -c '
+import json, sys
+cfg = json.load(sys.stdin)
+for name, svc in cfg["services"].items():
+    for port in svc.get("ports") or []:
+        if port.get("host_ip") != "127.0.0.1":
+            sys.exit(name + " publishes a port beyond loopback")
+'; then
+  echo "deploy must publish ports on 127.0.0.1 only" >&2
   exit 1
 fi
 
@@ -54,9 +68,18 @@ if [[ "${1:-}" == "up" ]]; then
   trivy_image="aquasec/trivy:0.70.0@sha256:be1190afcb28352bfddc4ddeb71470835d16462af68d310f9f4bca710961a41e"
   # Same Trivy version and flags as ci.yml, regardless of what the host has installed.
   # Debian has HIGH CVEs without a fixed package; a rebuild cannot remove them.
+  # mirror.gcr.io times out from the Selectel host, so ghcr.io goes first.
+  # Secret scanning stalls on the small host; ci.yml already scans secrets.
   docker run --rm \
     -v /var/run/docker.sock:/var/run/docker.sock \
-    "$trivy_image" image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "${BACKEND_IMAGE}"
+    -v hvostun-trivy-cache:/root/.cache/trivy \
+    "$trivy_image" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+    --db-repository ghcr.io/aquasecurity/trivy-db:2 \
+    --db-repository mirror.gcr.io/aquasec/trivy-db:2 \
+    --java-db-repository ghcr.io/aquasecurity/trivy-java-db:1 \
+    --java-db-repository mirror.gcr.io/aquasec/trivy-java-db:1 \
+    --timeout 15m --no-progress \
+    "${BACKEND_IMAGE}"
   "${compose[@]}" up -d db
   ready=0
   for _ in $(seq 1 30); do

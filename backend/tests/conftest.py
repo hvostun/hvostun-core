@@ -35,8 +35,10 @@ def _ensure_test_database() -> None:
 
 
 def _upgrade_test_database() -> None:
-    ini = Path(__file__).resolve().parents[1] / "alembic.ini"
-    config = Config(str(ini))
+    backend_root = Path(__file__).resolve().parents[1]
+    config = Config(str(backend_root / "alembic.ini"))
+    # Absolute path so `uv run pytest` works from repo root, not only backend/.
+    config.set_main_option("script_location", str(backend_root / "app" / "alembic"))
     command.upgrade(config, "head")
 
 
@@ -68,20 +70,9 @@ def _truncate_test_data(session: Session) -> None:
         text(
             """
             TRUNCATE TABLE
-                analytics_events,
-                chat_messages,
-                knowledge_articles,
-                owner_recommendations,
-                owner_plans,
-                ab_randomization_strata,
-                ux_lite_responses,
-                dynamics_reports,
-                portraits,
-                owner_consents,
-                owner_sessions,
-                auth_otp_codes,
+                role_permissions,
                 dictionaries,
-                session_recomendations,
+                session_recommendations,
                 answer_events,
                 survey_sessions,
                 surveys_questions,
