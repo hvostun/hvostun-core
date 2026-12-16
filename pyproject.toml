@@ -39,3 +39,6 @@ alls = "alls"
 [tool.typos.default.extend-words]
 # https://pypi.org/project/certifi/
 certifi = "certifi"
+# Имя таблицы в схеме: session_recomendations.recomendation_id
+recomendation = "recomendation"
+recomendations = "recomendations"

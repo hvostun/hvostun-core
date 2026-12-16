@@ -15,6 +15,20 @@ from app.models.dog import (
     PlacementEvent,
     Shelter,
 )
+from app.models.mobile import (
+    AbRandomizationStratum,
+    AnalyticsEvent,
+    AuthOtpCode,
+    ChatMessage,
+    DynamicsReport,
+    KnowledgeArticle,
+    OwnerConsent,
+    OwnerPlan,
+    OwnerRecommendation,
+    OwnerSession,
+    Portrait,
+    UxLiteResponse,
+)
 from app.models.permission import RolePermission
 from app.models.questionnairy import (
     AnswerEvent,
@@ -69,7 +83,13 @@ from app.models.user import (
 )
 
 __all__ = [
+    "AbRandomizationStratum",
+    "AnalyticsEvent",
     "AnswerEvent",
+    "AuthOtpCode",
+    "ChatMessage",
+    "DynamicsReport",
+    "KnowledgeArticle",
     "AnswerEventPublic",
     "AnswerEventsPublic",
     "AnswerValue",
@@ -82,7 +102,12 @@ __all__ = [
     "DogsPublic",
     "DogStatus",
     "Owner",
+    "OwnerConsent",
+    "OwnerPlan",
     "OwnerPublic",
+    "OwnerRecommendation",
+    "OwnerSession",
+    "Portrait",
     "OwnersPublic",
     "Message",
     "PlacementCode",
@@ -130,6 +155,7 @@ __all__ = [
     "UserUpdate",
     "UserUpdateMe",
     "UsersPublic",
+    "UxLiteResponse",
     "get_datetime_utc",
 ]
 

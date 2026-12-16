@@ -5,6 +5,7 @@ from sqlmodel import Session
 from app import crud
 from app.core.config import settings
 from app.models import (
+    Dictionary,
     Dog,
     Owner,
     Recommendation,
@@ -14,6 +15,7 @@ from app.models import (
     SurveySession,
     SurveyVersion,
 )
+from app.services.dictionaries import RECOMMENDATIONS_GROUP_KEY
 from tests.utils.utils import random_lower_string
 
 
@@ -33,6 +35,32 @@ def test_recommendation_persists_guid_and_text(db: Session) -> None:
     assert row.status == RecommendationStatus.DRAFT
     assert row.created_at is not None
     assert row.updated_at is not None
+    assert row.group == "other"
+
+
+def test_recommendation_accepts_a_group_from_the_dictionary(db: Session) -> None:
+    catalog = db.get(Dictionary, RECOMMENDATIONS_GROUP_KEY)
+    assert catalog is not None
+    catalog.value = {
+        **dict(catalog.value),
+        "home": {
+            "name": "Для дома",
+            "color": "#cfe8f8",
+            "image_url": "/static/mobile/categories/cat-home.svg",
+        },
+    }
+    db.add(catalog)
+    db.commit()
+    row = Recommendation(
+        name="Место",
+        slug=f"place-{random_lower_string()}",
+        text="Своё место.",
+        group="home",
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    assert row.group == "home"
 
 
 def _session_recommendation_deps(db: Session) -> tuple:

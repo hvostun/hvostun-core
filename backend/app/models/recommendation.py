@@ -1,8 +1,17 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import CheckConstraint, Column, Text, UniqueConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    Column,
+    SmallInteger,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy import text as sql_text
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
 from app.models.base import UUID_PK_KWARGS, TimestampMixin
@@ -47,6 +56,26 @@ class Recommendation(TimestampMixin, SQLModel, table=True):
             nullable=False,
             server_default="other",
         ),
+    )
+    base_priority: int = Field(
+        default=0,
+        sa_column=Column(
+            SmallInteger,
+            nullable=False,
+            server_default=sql_text("0"),
+        ),
+    )
+    trigger_domains_json: list[Any] = Field(
+        default_factory=list,
+        sa_column=Column(
+            JSONB,
+            nullable=False,
+            server_default=sql_text("'[]'::jsonb"),
+        ),
+    )
+    mobile_content: dict[str, Any] | None = Field(
+        default=None,
+        sa_column=Column(JSONB, nullable=True),
     )
     status: RecommendationStatus = Field(
         default=RecommendationStatus.DRAFT,

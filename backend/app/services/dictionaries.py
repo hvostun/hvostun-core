@@ -13,6 +13,7 @@ DOGS_SEX_KEY = "dogs::sex"
 DOGS_STATUS_KEY = "dogs::status"
 SURVEYS_QUESTIONS_GROUP_KEY = "surveys_questions::group"
 RECOMMENDATIONS_CATEGORIES_KEY = "recommendations::categories"
+RECOMMENDATIONS_GROUP_KEY = "recommendations::group"
 SURVEYS_QUESTIONS_CONSTS_KEY = "surveys_questions::consts"
 # Ordered list[str] of model ids, or dict[str, label] (keys = ids, order preserved).
 GIGACHAT_MODELS_KEY = "gigachat::models"
@@ -104,6 +105,33 @@ def group_name(session: Session, code: str | None) -> str:
     if not text:
         return ""
     entry = _group_entry(session, text)
+    if entry is None:
+        return text
+    name = entry.get("name")
+    if isinstance(name, str) and name:
+        return name
+    return text
+
+
+def _recommendation_group_map(session: Session) -> dict[str, dict[str, Any]]:
+    row = session.get(Dictionary, RECOMMENDATIONS_GROUP_KEY)
+    value = None if row is None else row.value
+    if not isinstance(value, dict):
+        return {}
+    return {
+        str(code): entry for code, entry in value.items() if isinstance(entry, dict)
+    }
+
+
+def recommendation_group_codes(session: Session) -> list[str]:
+    return list(_recommendation_group_map(session))
+
+
+def recommendation_group_name(session: Session, code: str | None) -> str:
+    text = "" if code is None else str(code)
+    if not text:
+        return ""
+    entry = _recommendation_group_map(session).get(text)
     if entry is None:
         return text
     name = entry.get("name")

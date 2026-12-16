@@ -42,6 +42,25 @@ def _upgrade_test_database() -> None:
     command.upgrade(config, "head")
 
 
+def _ensure_default_recommendation_group(session: Session) -> None:
+    from app import crud
+    from app.models import Dictionary
+    from app.services.dictionaries import RECOMMENDATIONS_GROUP_KEY
+
+    user = crud.get_user_by_email(session=session, email=settings.FIRST_SUPERUSER)
+    assert user is not None
+    if session.get(Dictionary, RECOMMENDATIONS_GROUP_KEY) is None:
+        session.add(
+            Dictionary(
+                key=RECOMMENDATIONS_GROUP_KEY,
+                value={"other": {"name": "Другое"}},
+                created_by=user.id,
+                updated_by=user.id,
+            )
+        )
+        session.commit()
+
+
 _ensure_test_database()
 _upgrade_test_database()
 
@@ -81,6 +100,7 @@ def db() -> Generator[Session]:
     with Session(engine) as session:
         _truncate_test_data(session)
         init_db(session)
+        _ensure_default_recommendation_group(session)
         yield session
         _truncate_test_data(session)
 
