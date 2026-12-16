@@ -61,7 +61,9 @@ async def api_error_handler(_request: Request, exc: Exception) -> JSONResponse:
 
 
 async def validation_error_handler(request: Request, exc: Exception) -> Response:
-    if isinstance(exc, RequestValidationError) and request.url.path.startswith("/api/v1"):
+    if isinstance(exc, RequestValidationError) and request.url.path.startswith(
+        "/api/v1"
+    ):
         return JSONResponse(
             status_code=422,
             content={
