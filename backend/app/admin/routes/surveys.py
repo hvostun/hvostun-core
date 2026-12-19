@@ -58,6 +58,7 @@ def surveys_page(
                 {"key": "name", "label": "Название"},
                 {"key": "version", "label": "Версия"},
                 {"key": "description", "label": "Описание"},
+                {"key": "for_expert", "label": "В разметку"},
             ],
             rows=[
                 {
@@ -67,6 +68,7 @@ def surveys_page(
                         "name": cell(survey.name),
                         "version": cell(version_num),
                         "description": cell(survey.description),
+                        "for_expert": "да" if survey.for_expert else "нет",
                     },
                 }
                 for survey, version_num in rows
@@ -294,3 +296,39 @@ def survey_questions_update(
     if _active_sort(sort) != "display":
         target = f"{target}?sort={_active_sort(sort)}"
     return RedirectResponse(target, status_code=303)
+
+
+def _parse_for_expert(raw: str) -> bool:
+    value = raw.strip().lower()
+    if value in {"true", "1", "yes", "да"}:
+        return True
+    if value in {"false", "0", "no", "нет"}:
+        return False
+    raise catalog.CatalogUpdateError("Поле «В разметку» должно быть да или нет")
+
+
+@router.post("/surveys/{survey_id}/for-expert")
+def survey_for_expert_update(
+    request: Request,
+    session: SessionDep,
+    user: Annotated[User, require_permission(Permission.SURVEYS_EDIT)],
+    survey_id: uuid.UUID,
+    for_expert: str = Form(""),
+) -> Any:
+    try:
+        catalog.update_survey_for_expert(
+            session, survey_id, _parse_for_expert(for_expert)
+        )
+    except catalog.CatalogNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except catalog.CatalogUpdateError as exc:
+        session.rollback()
+        return _survey_detail_response(
+            request,
+            session,
+            user,
+            survey_id,
+            error=str(exc),
+            status_code=400,
+        )
+    return RedirectResponse(f"/surveys/{survey_id}", status_code=303)

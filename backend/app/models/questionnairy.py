@@ -87,6 +87,10 @@ class Survey(TimestampMixin, SQLModel, table=True):
     name: str = Field(sa_type=Text)
     slug: str = Field(unique=True, sa_type=Text)
     description: str | None = Field(default=None, sa_type=Text)
+    for_expert: bool = Field(
+        default=True,
+        sa_column_kwargs={"nullable": False, "server_default": "true"},
+    )
 
 
 class SurveyPublic(SQLModel):
@@ -94,6 +98,7 @@ class SurveyPublic(SQLModel):
     name: str
     slug: str
     description: str | None = None
+    for_expert: bool = True
     created_at: datetime
     updated_at: datetime
 
@@ -259,6 +264,10 @@ class SurveySession(TimestampMixin, SQLModel, table=True):
         sa_column=Column(JSONB, nullable=True),
     )
     cluster: str | None = Field(default=None, sa_type=Text)
+    for_expert: bool = Field(
+        default=True,
+        sa_column_kwargs={"nullable": False, "server_default": "true"},
+    )
 
 
 class SurveySessionPublic(SQLModel):
@@ -269,6 +278,7 @@ class SurveySessionPublic(SQLModel):
     status: SessionStatus
     client_metadata: dict[str, Any] | None = None
     cluster: str | None = None
+    for_expert: bool = True
     created_at: datetime
     updated_at: datetime
 

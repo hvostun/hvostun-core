@@ -4,7 +4,7 @@
 
 For local development, run PostgreSQL and Mailpit with Docker Compose, and run the FastAPI development server locally. The HTML admin is served by FastAPI.
 
-Copy `.env.example` to `.env` before `docker compose up`.
+Copy `.env.example` to `.env` before `docker compose up`. Local `compose.yml` starts Adminer (`db-ui`) on <http://localhost:8080>. Production uses `compose.deploy.yml`, which does not include `db-ui`.
 
 Start the supporting services:
 

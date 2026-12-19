@@ -59,6 +59,17 @@ def get_survey(session: Session, survey_id: uuid.UUID) -> Survey:
     return survey
 
 
+def update_survey_for_expert(
+    session: Session, survey_id: uuid.UUID, for_expert: bool
+) -> Survey:
+    survey = get_survey(session, survey_id)
+    survey.for_expert = for_expert
+    session.add(survey)
+    session.commit()
+    session.refresh(survey)
+    return survey
+
+
 def get_survey_version(session: Session, survey_version_id: uuid.UUID) -> SurveyVersion:
     version = session.get(SurveyVersion, survey_version_id)
     if version is None:
