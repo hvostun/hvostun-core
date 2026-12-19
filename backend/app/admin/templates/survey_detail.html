@@ -10,6 +10,23 @@
 <div class="alert alert-danger">{{ error }}</div>
 {% endif %}
 {% if can_edit %}
+<form method="post" action="/surveys/{{ survey.id }}/for-expert" class="row g-2 align-items-end mb-3">
+  {% include "csrf.html" %}
+  <div class="col-auto">
+    <label class="form-label" for="for_expert">В разметку</label>
+    <select class="form-select" id="for_expert" name="for_expert">
+      <option value="true" {% if survey.for_expert %}selected{% endif %}>да</option>
+      <option value="false" {% if not survey.for_expert %}selected{% endif %}>нет</option>
+    </select>
+  </div>
+  <div class="col-auto">
+    <button class="btn btn-outline-primary" type="submit">Сохранить</button>
+  </div>
+</form>
+{% else %}
+<p>В разметку: {% if survey.for_expert %}да{% else %}нет{% endif %}</p>
+{% endif %}
+{% if can_edit %}
 <form method="post" action="/surveys/{{ survey.id }}">
   {% include "csrf.html" %}
   <input type="hidden" name="sort" value="{{ sort }}" />

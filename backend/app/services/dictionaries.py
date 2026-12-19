@@ -16,12 +16,43 @@ RECOMMENDATIONS_CATEGORIES_KEY = "recommendations::categories"
 SURVEYS_QUESTIONS_CONSTS_KEY = "surveys_questions::consts"
 # Ordered list[str] of model ids, or dict[str, label] (keys = ids, order preserved).
 GIGACHAT_MODELS_KEY = "gigachat::models"
+SESSIONS_LIST_KEY = "sessions::list"
+DEFAULT_FILLED_THRESHOLD = 90
 DEFAULT_GROUP_COLOR = "var(--bs-blue)"
 
 
 def get_value(session: Session, key: str) -> Any | None:
     row = session.get(Dictionary, key)
     return None if row is None else row.value
+
+
+def _clamp_percent(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        return None
+    try:
+        number = int(value)
+    except TypeError, ValueError:
+        return None
+    if isinstance(value, float) and value != number:
+        return None
+    return min(100, max(0, number))
+
+
+def sessions_filled_default(session: Session) -> int:
+    """Default ``/sessions?filled=`` threshold from ``sessions::list``.
+
+    ``sessions::list`` value:
+    - ``{"filled_default": 90}``
+    - ``90`` as a bare number
+
+    Missing or invalid values fall back to ``DEFAULT_FILLED_THRESHOLD``.
+    """
+    value = get_value(session, SESSIONS_LIST_KEY)
+    raw: object = value
+    if isinstance(value, dict):
+        raw = value.get("filled_default")
+    parsed = _clamp_percent(raw)
+    return DEFAULT_FILLED_THRESHOLD if parsed is None else parsed
 
 
 def label_for(session: Session, key: str, code: str | None) -> str:
