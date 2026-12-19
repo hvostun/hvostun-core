@@ -49,6 +49,23 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Variable not set}
       - POSTGRES_DB=hvostun_${FASTAPI_ENV:-development}
 
+  # Adminer for the local compose.yml stack. Production uses compose.deploy.yml,
+  # which does not declare this service.
+  db-ui:
+    image: adminer:6.0.1
+    restart: "no"
+    depends_on:
+      - db
+    ports:
+      - "8080:8080"
+    environment:
+      - ADMINER_DESIGN=pepa-linha-dark
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.db-ui-http.rule=Host(`db-ui.${DOMAIN:-localhost}`)
+      - traefik.http.routers.db-ui-http.entrypoints=http
+      - traefik.http.services.db-ui.loadbalancer.server.port=8080
+
   # Admin-контур: FastAPI HTML-админка, без второго HTTP-сервиса.
   prestart:
     image: ${BACKEND_IMAGE:-backend:latest}
