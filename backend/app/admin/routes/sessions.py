@@ -10,7 +10,15 @@ from sqlmodel import col, func, select
 from app.admin.deps import SessionDep, has_permission, require_permission
 from app.admin.templating import PAGE_SIZE, cell, list_context, templates
 from app.core.config import settings
-from app.models import AnswerEvent, Dog, SessionRecommendation, SurveySession, User
+from app.models import (
+    AnswerEvent,
+    Dog,
+    SessionRecommendation,
+    Survey,
+    SurveySession,
+    SurveyVersion,
+    User,
+)
 from app.pagination import execute_page, page_window
 from app.services import dictionaries as dictionary_service
 from app.services import scoring as scoring_service
@@ -22,16 +30,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _filled_threshold(raw: str | None) -> int:
+def _filled_threshold(raw: str | None, default: int) -> int:
     if raw is None:
-        return 90
+        return default
     text = raw.strip()
     if not text:
         return 0
     try:
         value = int(text)
     except ValueError:
-        return 90
+        return default
     return min(100, max(0, value))
 
 
@@ -109,7 +117,16 @@ def sessions_page(
         filters.append(my_recommendation)
     elif mine == "no":
         filters.append(~my_recommendation)
-    filled_min = _filled_threshold(filled)
+    filled_min = _filled_threshold(
+        filled, dictionary_service.sessions_filled_default(session)
+    )
+    markup_versions = (
+        select(SurveyVersion.id)
+        .join(Survey, col(SurveyVersion.survey_id) == Survey.id)
+        .where(col(Survey.for_expert).is_(True))
+    )
+    filters.append(col(SurveySession.for_expert).is_(True))
+    filters.append(col(SurveySession.survey_version_id).in_(markup_versions))
     show_evaluation_counts = has_permission(
         request, Permission.SESSIONS_EVALUATION_COUNTS
     )

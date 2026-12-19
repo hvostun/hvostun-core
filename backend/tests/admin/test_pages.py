@@ -3181,6 +3181,134 @@ def test_expert_cannot_edit_survey_question_layout(
     assert link.display_num == 1
 
 
+def test_survey_for_expert_flag_controls_markup_list(
+    client: TestClient, db: Session
+) -> None:
+    owner = _create_owner(db, "Владелец разметки")
+    markup_dog = Dog(name="Markup Dog")
+    hidden_dog = Dog(name="Hidden Markup Dog")
+    markup_survey = Survey(
+        name="Анкета в разметке", slug=f"markup-{random_lower_string()}"
+    )
+    hidden_survey = Survey(
+        name="Анкета вне разметки",
+        slug=f"not-markup-{random_lower_string()}",
+        for_expert=False,
+    )
+    db.add(markup_dog)
+    db.add(hidden_dog)
+    db.add(markup_survey)
+    db.add(hidden_survey)
+    db.commit()
+    db.refresh(markup_dog)
+    db.refresh(hidden_dog)
+    db.refresh(markup_survey)
+    db.refresh(hidden_survey)
+    markup_version = SurveyVersion(survey_id=markup_survey.id, version_num=1)
+    hidden_version = SurveyVersion(survey_id=hidden_survey.id, version_num=1)
+    db.add(markup_version)
+    db.add(hidden_version)
+    db.commit()
+    db.refresh(markup_version)
+    db.refresh(hidden_version)
+    markup_session = SurveySession(
+        owner_id=owner.id,
+        dog_id=markup_dog.id,
+        survey_version_id=markup_version.id,
+        status="finished",
+    )
+    hidden_session = SurveySession(
+        owner_id=owner.id,
+        dog_id=hidden_dog.id,
+        survey_version_id=hidden_version.id,
+        status="finished",
+    )
+    db.add(markup_session)
+    db.add(hidden_session)
+    db.commit()
+    _login_superuser(client)
+
+    listing = client.get("/surveys")
+    assert listing.status_code == 200
+    assert "В разметку" in listing.text
+    assert "Анкета в разметке" in listing.text
+    assert "Анкета вне разметки" in listing.text
+
+    page = client.get(f"/surveys/{hidden_survey.id}")
+    assert page.status_code == 200
+    assert 'name="for_expert"' in page.text
+    saved = post(
+        client,
+        f"/surveys/{hidden_survey.id}/for-expert",
+        data={"for_expert": "false"},
+        follow_redirects=False,
+    )
+    assert saved.status_code == 303
+    db.refresh(hidden_survey)
+    assert hidden_survey.for_expert is False
+
+    sessions = client.get("/sessions", params={"filled": "0", "mine": ""})
+    assert sessions.status_code == 200
+    assert "Markup Dog" in sessions.text
+    assert "Hidden Markup Dog" not in sessions.text
+
+    enabled = post(
+        client,
+        f"/surveys/{hidden_survey.id}/for-expert",
+        data={"for_expert": "true"},
+        follow_redirects=False,
+    )
+    assert enabled.status_code == 303
+    shown = client.get("/sessions", params={"filled": "0", "mine": ""})
+    assert "Hidden Markup Dog" in shown.text
+
+
+def test_session_for_expert_flag_hides_session_from_markup_list(
+    client: TestClient, db: Session
+) -> None:
+    owner = _create_owner(db, "Владелец сессии разметки")
+    visible_dog = Dog(name="Visible Session Dog")
+    hidden_dog = Dog(name="Hidden Session Dog")
+    survey = Survey(
+        name="Session flag survey", slug=f"session-flag-{random_lower_string()}"
+    )
+    db.add(visible_dog)
+    db.add(hidden_dog)
+    db.add(survey)
+    db.commit()
+    db.refresh(visible_dog)
+    db.refresh(hidden_dog)
+    db.refresh(survey)
+    version = SurveyVersion(survey_id=survey.id, version_num=1)
+    db.add(version)
+    db.commit()
+    db.refresh(version)
+    db.add(
+        SurveySession(
+            owner_id=owner.id,
+            dog_id=visible_dog.id,
+            survey_version_id=version.id,
+            status="finished",
+            for_expert=True,
+        )
+    )
+    db.add(
+        SurveySession(
+            owner_id=owner.id,
+            dog_id=hidden_dog.id,
+            survey_version_id=version.id,
+            status="finished",
+            for_expert=False,
+        )
+    )
+    db.commit()
+    _login_superuser(client)
+    sessions = client.get("/sessions", params={"filled": "0", "mine": ""})
+    assert sessions.status_code == 200
+    assert "Visible Session Dog" in sessions.text
+    assert "Hidden Session Dog" not in sessions.text
+
+
 def test_json_api_is_gone(client: TestClient) -> None:
     response = client.get("/api/v1/surveys/")
     assert response.status_code == 404
@@ -3502,6 +3630,27 @@ def test_sessions_page_defaults_fill_threshold_to_90(
     invalid = client.get("/sessions", params={"filled": "nope"})
     assert "Fill Full Dog" in invalid.text
     assert "Fill Half Dog" not in invalid.text
+
+    user = db.exec(select(User).where(User.email == settings.FIRST_SUPERUSER)).first()
+    assert user
+    db.add(
+        Dictionary(
+            key="sessions::list",
+            value={"filled_default": 50},
+            created_by=user.id,
+            updated_by=user.id,
+        )
+    )
+    db.commit()
+    from_dictionary = client.get("/sessions")
+    assert 'value="50"' in from_dictionary.text
+    assert "Fill Full Dog" in from_dictionary.text
+    assert "Fill Half Dog" in from_dictionary.text
+    assert "Fill Empty Dog" not in from_dictionary.text
+    row = db.get(Dictionary, "sessions::list")
+    assert row is not None
+    db.delete(row)
+    db.commit()
 
 
 def _queue_session(

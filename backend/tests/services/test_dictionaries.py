@@ -9,6 +9,7 @@ from app.services.dictionaries import (
     DOGS_STATUS_KEY,
     GIGACHAT_MODELS_KEY,
     RECOMMENDATIONS_CATEGORIES_KEY,
+    SESSIONS_LIST_KEY,
     SURVEYS_QUESTIONS_GROUP_KEY,
     DictionaryConflictError,
     DictionaryNotFoundError,
@@ -21,6 +22,7 @@ from app.services.dictionaries import (
     list_gigachat_models,
     normalize_key,
     recommendation_category_options,
+    sessions_filled_default,
     update_dictionary,
 )
 from tests.utils.utils import random_lower_string
@@ -195,3 +197,31 @@ def test_list_gigachat_models_from_list_dict_and_default(db: Session) -> None:
     assert models[0] == settings.GIGACHAT_MODEL
     assert gigachat_model_label(db, "ExtraModel-B") == "B"
     assert gigachat_model_label(db, "unknown-model") == "unknown-model"
+
+
+def test_sessions_filled_default_reads_dictionary(db: Session) -> None:
+    user = db.exec(select(User).where(User.email == settings.FIRST_SUPERUSER)).first()
+    assert user
+    assert sessions_filled_default(db) == 90
+    db.add(
+        Dictionary(
+            key=SESSIONS_LIST_KEY,
+            value={"filled_default": 50},
+            created_by=user.id,
+            updated_by=user.id,
+        )
+    )
+    db.commit()
+    assert sessions_filled_default(db) == 50
+    row = db.get(Dictionary, SESSIONS_LIST_KEY)
+    assert row is not None
+    row.value = 75
+    db.add(row)
+    db.commit()
+    assert sessions_filled_default(db) == 75
+    row.value = {"filled_default": "nope"}
+    db.add(row)
+    db.commit()
+    assert sessions_filled_default(db) == 90
+    db.delete(row)
+    db.commit()
