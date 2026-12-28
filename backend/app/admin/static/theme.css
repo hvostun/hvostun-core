@@ -69,6 +69,14 @@ body {
   --bs-navbar-brand-hover-color: var(--sidebar-primary-foreground);
 }
 
+.navbar-dark .navbar-toggler {
+  color: var(--sidebar-foreground);
+}
+
+.navbar-toggler-icon {
+  background-image: none;
+}
+
 .session-save {
   min-width: 11rem;
   font-weight: 700;
