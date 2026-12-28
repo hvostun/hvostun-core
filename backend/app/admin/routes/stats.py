@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -41,10 +41,26 @@ def _format_metric(value: float | None) -> str:
     return f"{value:.1f}".replace(".", ",")
 
 
+def _stats_zone() -> ZoneInfo:
+    try:
+        return ZoneInfo(settings.DAILY_STATS_TZ)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
+def _format_marked_day(value: datetime | None) -> str:
+    if value is None:
+        return "—"
+    stamped = value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+    return stamped.astimezone(_stats_zone()).strftime("%d.%m.%Y")
+
+
 def _row_cells(row: ExpertStatsRow) -> dict[str, str | int]:
     return {
         "expert": row.label,
         "surveys": row.surveys,
+        "first_marked": _format_marked_day(row.first_marked_at),
+        "last_marked": _format_marked_day(row.last_marked_at),
         "average": _format_metric(row.average),
         "median": _format_metric(row.median),
     }
