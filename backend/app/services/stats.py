@@ -24,6 +24,8 @@ class ExpertStatsRow:
     surveys: int
     average: float | None
     median: float | None
+    first_marked_at: datetime | None
+    last_marked_at: datetime | None
 
     @property
     def label(self) -> str:
@@ -90,6 +92,15 @@ def expert_rows(session: Session, *, active_only: bool) -> list[ExpertStatsRow]:
         .group_by(per_session.c.user_id)
         .subquery()
     )
+    marked_at = (
+        select(
+            col(SessionRecommendation.user_id).label("user_id"),
+            func.min(col(SessionRecommendation.created_at)).label("first_marked_at"),
+            func.max(col(SessionRecommendation.created_at)).label("last_marked_at"),
+        )
+        .group_by(col(SessionRecommendation.user_id))
+        .subquery()
+    )
     surveys = func.coalesce(per_user.c.surveys, 0)
     statement = (
         select(  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
@@ -99,15 +110,27 @@ def expert_rows(session: Session, *, active_only: bool) -> list[ExpertStatsRow]:
             surveys,
             per_user.c.recommendations,
             per_user.c.median,
+            marked_at.c.first_marked_at,
+            marked_at.c.last_marked_at,
         )
         .outerjoin(per_user, per_user.c.user_id == User.id)
+        .outerjoin(marked_at, marked_at.c.user_id == User.id)
         .order_by(surveys.desc(), col(User.email).asc())
     )
     if active_only:
         statement = statement.where(per_user.c.surveys > 0)
     rows: list[ExpertStatsRow] = []
     found = session.exec(statement)
-    for user_id, full_name, email, survey_count, recommendation_count, median in found:
+    for (
+        user_id,
+        full_name,
+        email,
+        survey_count,
+        recommendation_count,
+        median,
+        first_marked_at,
+        last_marked_at,
+    ) in found:
         count = int(survey_count)
         average = None if count == 0 else float(recommendation_count) / count
         rows.append(
@@ -118,6 +141,8 @@ def expert_rows(session: Session, *, active_only: bool) -> list[ExpertStatsRow]:
                 surveys=count,
                 average=average,
                 median=None if median is None else float(median),
+                first_marked_at=first_marked_at,
+                last_marked_at=last_marked_at,
             )
         )
     return rows

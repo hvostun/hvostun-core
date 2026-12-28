@@ -15,7 +15,7 @@ from app.models import (
     UserCreate,
     UserGroup,
 )
-from app.services.stats import ExpertTotals, expert_totals
+from app.services.stats import ExpertTotals, expert_rows, expert_totals
 from tests.utils.utils import random_lower_string
 
 
@@ -102,3 +102,20 @@ def test_expert_totals_window_includes_every_author(db: Session) -> None:
         until=datetime(1999, 6, 2, tzinfo=UTC),
     )
     assert window == ExpertTotals(surveys=1, evaluations=2, recommendations=2)
+
+
+def test_expert_rows_first_and_last_marked_at(db: Session) -> None:
+    expert = _user(db, UserGroup.EXPERT)
+    first = _session(db)
+    last = _session(db)
+    first_at = datetime(2026, 3, 1, 12, tzinfo=UTC)
+    last_at = datetime(2026, 3, 10, 21, 30, tzinfo=UTC)
+    _assign(db, expert, first, first_at)
+    _assign(db, expert, last, last_at)
+
+    row = next(
+        item for item in expert_rows(db, active_only=True) if item.user_id == expert.id
+    )
+    assert row.surveys == 2
+    assert row.first_marked_at == first_at
+    assert row.last_marked_at == last_at

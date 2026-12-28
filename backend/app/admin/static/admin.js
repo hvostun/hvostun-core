@@ -37,6 +37,19 @@ document.addEventListener("change", (event) => {
 
 document.addEventListener("click", (event) => {
   const target = event.target;
+  if (!(target instanceof Element)) {
+    return;
+  }
+  const toggler = target.closest(".navbar-toggler");
+  if (toggler instanceof HTMLButtonElement) {
+    const navId = toggler.getAttribute("aria-controls");
+    const nav = navId ? document.getElementById(navId) : null;
+    if (nav) {
+      const expanded = nav.classList.toggle("show");
+      toggler.setAttribute("aria-expanded", expanded ? "true" : "false");
+    }
+    return;
+  }
   if (!(target instanceof HTMLButtonElement)) {
     return;
   }

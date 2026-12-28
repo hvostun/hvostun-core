@@ -2,6 +2,7 @@ import re
 import uuid
 from datetime import UTC, date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from fastapi.testclient import TestClient
@@ -4170,7 +4171,12 @@ def _stats_session(db: Session, owner: Owner, name: str) -> SurveySession:
 
 
 def _stats_assign(
-    db: Session, user: User, session_row: SurveySession, count: int
+    db: Session,
+    user: User,
+    session_row: SurveySession,
+    count: int,
+    *,
+    when: datetime | None = None,
 ) -> None:
     for _ in range(count):
         recommendation = Recommendation(
@@ -4181,16 +4187,21 @@ def _stats_assign(
         db.add(recommendation)
         db.commit()
         db.refresh(recommendation)
-        db.add(
-            SessionRecommendation(
-                user_id=user.id,
-                session_id=session_row.id,
-                recommendation_id=recommendation.id,
-                chart_number=0,
-                weight=1.0,
-            )
-        )
+        payload: dict[str, Any] = {
+            "user_id": user.id,
+            "session_id": session_row.id,
+            "recommendation_id": recommendation.id,
+            "chart_number": 0,
+            "weight": 1.0,
+        }
+        if when is not None:
+            payload["created_at"] = when
+        db.add(SessionRecommendation(**payload))
     db.commit()
+
+
+def _stats_today() -> str:
+    return datetime.now(ZoneInfo(settings.DAILY_STATS_TZ)).strftime("%d.%m.%Y")
 
 
 def _compact_html(html: str) -> str:
@@ -4236,9 +4247,21 @@ def test_stats_counts_include_every_author(client: TestClient, db: Session) -> N
     assert checkbox is not None
     assert "checked" in checkbox.group(0)
     compact = _compact_html(page.text)
-    assert "<td>Эксперт Альфа</td> <td>2</td> <td>1,0</td> <td>1,0</td>" in compact
-    assert f"<td>{beta.email}</td> <td>1</td> <td>1,0</td> <td>1,0</td>" in compact
-    assert "<td>Админ Статистики</td> <td>2</td> <td>1,0</td> <td>1,0</td>" in compact
+    today = _stats_today()
+    assert "<th>Первая разметка</th>" in page.text
+    assert "<th>Последняя разметка</th>" in page.text
+    assert (
+        f"<td>Эксперт Альфа</td> <td>2</td> <td>{today}</td> <td>{today}</td> "
+        "<td>1,0</td> <td>1,0</td>"
+    ) in compact
+    assert (
+        f"<td>{beta.email}</td> <td>1</td> <td>{today}</td> <td>{today}</td> "
+        "<td>1,0</td> <td>1,0</td>"
+    ) in compact
+    assert (
+        f"<td>Админ Статистики</td> <td>2</td> <td>{today}</td> <td>{today}</td> "
+        "<td>1,0</td> <td>1,0</td>"
+    ) in compact
     assert "Эксперт Пустой" not in page.text
 
     same = client.get("/stats", params={"active": "1"})
@@ -4251,13 +4274,14 @@ def test_stats_counts_include_every_author(client: TestClient, db: Session) -> N
     checkbox = re.search(r'id="active"[^>]*>', everyone.text)
     assert checkbox is not None
     assert "checked" not in checkbox.group(0)
-    assert "<td>Эксперт Пустой</td> <td>0</td> <td>—</td> <td>—</td>" in _compact_html(
-        everyone.text
-    )
+    assert (
+        "<td>Эксперт Пустой</td> <td>0</td> <td>—</td> <td>—</td> <td>—</td> <td>—</td>"
+    ) in _compact_html(everyone.text)
     assert idle.email not in everyone.text
-    assert "<td>Админ Статистики</td> <td>2</td> <td>1,0</td> <td>1,0</td>" in (
-        _compact_html(everyone.text)
-    )
+    assert (
+        f"<td>Админ Статистики</td> <td>2</td> <td>{today}</td> <td>{today}</td> "
+        "<td>1,0</td> <td>1,0</td>"
+    ) in _compact_html(everyone.text)
 
     _login_admin(client, db)
     assert client.get("/stats").status_code == 200
@@ -4284,10 +4308,40 @@ def test_stats_average_and_median(client: TestClient, db: Session) -> None:
     assert _stats_card(page.text, "stats-surveys") == surveys + 3
     assert _stats_card(page.text, "stats-evaluations") == evaluations + 3
     assert _stats_card(page.text, "stats-recommendations") == recommendations + 9
+    today = _stats_today()
     assert (
-        "<td>Эксперт Медиана</td> <td>3</td> <td>3,0</td> <td>2,0</td>"
-        in _compact_html(page.text)
+        f"<td>Эксперт Медиана</td> <td>3</td> <td>{today}</td> <td>{today}</td> "
+        "<td>3,0</td> <td>2,0</td>"
+    ) in _compact_html(page.text)
+
+
+def test_stats_first_and_last_markup_dates(client: TestClient, db: Session) -> None:
+    _login_moderator(client, db)
+    owner = _create_owner(db, "Владелец дат разметки")
+    expert = _stats_user(db, UserGroup.EXPERT, full_name="Эксперт Даты")
+    first = _stats_session(db, owner, "Первая анкета дат")
+    last = _stats_session(db, owner, "Последняя анкета дат")
+    _stats_assign(
+        db,
+        expert,
+        first,
+        1,
+        when=datetime(2026, 3, 1, 12, 0, tzinfo=UTC),
     )
+    _stats_assign(
+        db,
+        expert,
+        last,
+        1,
+        when=datetime(2026, 3, 10, 21, 30, tzinfo=UTC),
+    )
+
+    page = client.get("/stats")
+    assert page.status_code == 200
+    assert (
+        "<td>Эксперт Даты</td> <td>2</td> <td>01.03.2026</td> <td>11.03.2026</td> "
+        "<td>1,0</td> <td>1,0</td>"
+    ) in _compact_html(page.text)
 
 
 def test_stats_send_to_telegram_now(
@@ -4713,3 +4767,40 @@ def test_permissions_save_rejects_garbage(client: TestClient) -> None:
     )
     assert response.status_code == 400
     assert "Некорректные данные прав" in response.text
+
+
+def test_mobile_navbar_assets_allowed_by_stand_csp(client: TestClient) -> None:
+    """Мобильное меню открывается при CSP стенда: скрипты только с 'self'.
+
+    На ширине < lg Bootstrap прячет #admin-nav, пока свой JS не добавит .show.
+    Иконка — inline SVG: data: SVG из CSS Bootstrap стенд не рисует.
+    """
+    _login_superuser(client)
+    home = client.get("/")
+    assert home.status_code == 200
+    nav_match = re.search(r"<nav\b[\s\S]*?</nav>", home.text)
+    assert nav_match is not None
+    nav = nav_match.group(0)
+    assert 'aria-controls="admin-nav"' in nav
+    assert 'id="admin-nav"' in nav
+    assert "navbar-toggler" in nav
+
+    script_srcs = re.findall(r'<script[^>]+src="([^"]+)"', home.text)
+    assert script_srcs
+    for src in script_srcs:
+        assert src.startswith("/"), (
+            "stand CSP default-src 'self' blocks script from "
+            f"{src}; mobile menu cannot expand"
+        )
+    assert "/static/admin.js" in script_srcs
+    admin_js = client.get("/static/admin.js")
+    assert admin_js.status_code == 200
+    assert "navbar-toggler" in admin_js.text
+    assert 'classList.toggle("show")' in admin_js.text
+
+    toggler_html = re.search(r"<button\b[^>]*navbar-toggler[\s\S]*?</button>", nav)
+    assert toggler_html is not None
+    assert "<svg" in toggler_html.group(0)
+    theme = client.get("/static/theme.css")
+    assert theme.status_code == 200
+    assert "background-image: none" in theme.text
